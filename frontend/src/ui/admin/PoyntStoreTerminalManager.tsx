@@ -1,16 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Pressable, StyleSheet, View } from "react-native";
+import { Pressable, StyleSheet, View } from "react-native";
 import type { ReferenceDataItem, Store } from "@/src/core";
 import {
   organizationPoyntOperationalApi,
   organizationPoyntPaymentApi,
   type OrganizationPoyntPaymentSummary,
+  type OrganizationPoyntTerminalBinding,
   type PoyntOperationalStore,
   type PoyntOperationalTerminal,
   type PoyntStoreCatalogConfiguration,
 } from "@/src/data/api/platform-poynt-payment-api";
 import { useTheme } from "@/src/providers";
-import { Input, ReferenceSelect, Text } from "@/src/ui";
+import { Button, Input, Modal, ReferenceSelect, Text } from "@/src/ui";
 type Props = {
   organizationId: string;
   summary: OrganizationPoyntPaymentSummary;
@@ -39,6 +40,24 @@ export function PoyntStoreTerminalManager({
   onClose,
 }: Props) {
   const theme = useTheme();
+  const integrationActive =
+    summary.integrationStatus.trim().toUpperCase() === "ACTIVE";
+  const [terminalFilter, setTerminalFilter] = useState<
+    "Active" | "Inactive" | "All"
+  >("Active");
+  const canReactivate =
+    integrationActive && summary.connectionStatus === "VERIFIED";
+  const [reactivateTarget, setReactivateTarget] =
+    useState<OrganizationPoyntTerminalBinding | null>(null);
+  const [deactivateTarget, setDeactivateTarget] = useState<{
+    bindingId: string;
+    name: string;
+  } | null>(null);
+  const [deactivating, setDeactivating] = useState(false);
+  const deactivationInFlight = useRef(false);
+  const [deactivationError, setDeactivationError] = useState<string | null>(
+    null,
+  );
   const requestVersion = useRef(0);
   const [configurations, setConfigurations] = useState<
     PoyntStoreCatalogConfiguration[]
@@ -108,6 +127,16 @@ export function PoyntStoreTerminalManager({
     selectedConfiguration?.terminalBindings.filter(
       (binding) => binding.active,
     ) ?? [];
+  const inactiveBindings =
+    selectedConfiguration?.terminalBindings.filter(
+      (binding) => !binding.active,
+    ) ?? [];
+  const visibleBindings =
+    terminalFilter === "Active"
+      ? activeBindings
+      : terminalFilter === "Inactive"
+        ? inactiveBindings
+        : [...activeBindings, ...inactiveBindings];
   const needsCompletion = !isConfigured && activeBindings.length > 0;
   const legacyPoyntStoreId =
     needsCompletion &&
@@ -143,6 +172,8 @@ export function PoyntStoreTerminalManager({
     !!selectedTerminal?.catalogId &&
     selectedConfiguration.effectiveCatalogId !== selectedTerminal.catalogId;
   const canSave =
+    integrationActive &&
+    !deactivating &&
     !!policies?.verificationRequired &&
     !!selectedStoreId &&
     !!selectedPoyntStoreId.trim() &&
@@ -162,16 +193,59 @@ export function PoyntStoreTerminalManager({
     setMessage(null);
   };
   const loadConfigurations = async () => {
+    if (!integrationActive) {
+      // Local binding lookup only; retiring terminals must not depend on live Poynt discovery.
+      const result = await organizationPoyntPaymentApi.terminals(
+        organizationId,
+        summary.integrationConfigurationId,
+      );
+      if (!result.success) throw new Error(result.error.message);
+      const localConfigurations: PoyntStoreCatalogConfiguration[] = stores.map(
+        (store) => ({
+          storeId: store.id,
+          storeName: store.name,
+          configurationStatus: "INACTIVE",
+          terminalBindings: result.data.filter(
+            (binding) => binding.storeId === store.id,
+          ),
+        }),
+      );
+      setConfigurations(localConfigurations);
+      return localConfigurations;
+    }
     const result = await organizationPoyntOperationalApi.configurations(
       organizationId,
       summary.integrationConfigurationId,
     );
     if (!result.success) throw new Error(result.error.message);
-    setConfigurations(result.data);
-    return result.data;
+    const bindings = await organizationPoyntPaymentApi.terminals(
+      organizationId,
+      summary.integrationConfigurationId,
+    );
+    if (!bindings.success) throw new Error(bindings.error.message);
+    const merged = result.data.map((configuration) => ({
+      ...configuration,
+      terminalBindings: bindings.data.filter(
+        (binding) => binding.storeId === configuration.storeId,
+      ),
+    }));
+    for (const store of stores) {
+      if (!merged.some((configuration) => configuration.storeId === store.id)) {
+        merged.push({
+          storeId: store.id,
+          storeName: store.name,
+          configurationStatus: "NOT_CONFIGURED",
+          terminalBindings: bindings.data.filter(
+            (binding) => binding.storeId === store.id,
+          ),
+        });
+      }
+    }
+    setConfigurations(merged);
+    return merged;
   };
   const loadStores = async () => {
-    if (!policies?.storeDiscovery) return;
+    if (!integrationActive || !policies?.storeDiscovery) return;
     const result = await organizationPoyntOperationalApi.stores(
       organizationId,
       summary.integrationConfigurationId,
@@ -205,7 +279,7 @@ export function PoyntStoreTerminalManager({
     }
   };
   useEffect(() => {
-    if (!policies) {
+    if (integrationActive && !policies) {
       setLoading(false);
       setError("Poynt configuration policy is unavailable.");
       return;
@@ -216,7 +290,12 @@ export function PoyntStoreTerminalManager({
     };
     // The modal receives a stable integration and reference-data snapshot.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [organizationId, summary.integrationConfigurationId, policies]);
+  }, [
+    organizationId,
+    summary.integrationConfigurationId,
+    policies,
+    integrationActive,
+  ]);
   useEffect(() => {
     resetAssignment();
     // selectedConfiguration derives from the selected store.
@@ -229,6 +308,8 @@ export function PoyntStoreTerminalManager({
   }, [selectedConfiguration?.poyntStoreId, showAssignment]);
   useEffect(() => {
     if (
+      !integrationActive ||
+      !showAssignment ||
       !selectedPoyntStoreId ||
       manualTerminal ||
       !policies?.terminalDiscovery
@@ -277,6 +358,8 @@ export function PoyntStoreTerminalManager({
       });
   }, [
     manualTerminal,
+    integrationActive,
+    showAssignment,
     organizationId,
     policies?.terminalDiscovery,
     selectedPoyntStoreId,
@@ -284,6 +367,8 @@ export function PoyntStoreTerminalManager({
     terminalRefreshVersion,
   ]);
   const selectMemgineStore = (storeId: string) => {
+    if (deactivationInFlight.current) return;
+    setTerminalFilter("Active");
     setSelectedStoreId(storeId);
     setShowAssignment(false);
     setShowConfigurationDetails(false);
@@ -324,39 +409,190 @@ export function PoyntStoreTerminalManager({
     }
   };
   const deactivate = (bindingId: string, name: string) => {
-    Alert.alert(
-      "Deactivate terminal",
-      `Deactivate ${name}? This does not change the effective catalog or the terminal in Poynt.`,
-      [
-        { text: "Cancel", style: "cancel" },
+    if (saving || deactivationInFlight.current) return;
+    setDeactivationError(null);
+    setDeactivateTarget({ bindingId, name });
+  };
+  const confirmDeactivate = async () => {
+    if (!deactivateTarget || deactivationInFlight.current || saving) return;
+    deactivationInFlight.current = true;
+    setDeactivating(true);
+    setDeactivationError(null);
+    setError(null);
+    setMessage(null);
+    try {
+      const result = await organizationPoyntPaymentApi.deactivateTerminal(
+        organizationId,
+        summary.integrationConfigurationId,
+        deactivateTarget.bindingId,
+      );
+      if (!result.success) throw new Error(result.error.message);
+      // Immediately remove the confirmed binding from the operational list.
+      setConfigurations((old) =>
+        old.map((c) => ({
+          ...c,
+          terminalBindings: c.terminalBindings.map((b) =>
+            b.bindingId === deactivateTarget.bindingId
+              ? { ...b, active: false }
+              : b,
+          ),
+        })),
+      );
+      setDeactivateTarget(null);
+      setMessage(`${deactivateTarget.name} deactivated.`);
+      try {
+        await loadConfigurations();
+        if (integrationActive) setTerminalRefreshVersion((v) => v + 1);
+      } catch {
+        setError(
+          "Terminal deactivated, but refreshing the list failed. Close and reopen terminal maintenance.",
+        );
+      }
+    } catch (err) {
+      setDeactivationError(
+        err instanceof Error
+          ? err.message
+          : "Unable to deactivate the terminal. Refresh before retrying if the outcome is uncertain.",
+      );
+    } finally {
+      deactivationInFlight.current = false;
+      setDeactivating(false);
+    }
+  };
+  const reactivate = (binding: OrganizationPoyntTerminalBinding) => {
+    if (
+      !canReactivate ||
+      binding.active ||
+      saving ||
+      deactivationInFlight.current
+    )
+      return;
+    setDeactivationError(null);
+    setReactivateTarget(binding);
+  };
+  const confirmReactivate = async () => {
+    const target = reactivateTarget;
+    if (!target || !canReactivate || saving || deactivationInFlight.current)
+      return;
+    deactivationInFlight.current = true;
+    setDeactivating(true);
+    setDeactivationError(null);
+    setError(null);
+    setMessage(null);
+    try {
+      // Reuse the original binding, never create a second POS device.
+      const summaries =
+        await organizationPoyntPaymentApi.summaries(organizationId);
+      if (!summaries.success) throw new Error(summaries.error.message);
+      const current = summaries.data.find(
+        (item) =>
+          item.integrationConfigurationId ===
+          summary.integrationConfigurationId,
+      );
+      if (
+        !current ||
+        current.integrationStatus.trim().toUpperCase() !== "ACTIVE" ||
+        current.connectionStatus !== "VERIFIED"
+      ) {
+        throw new Error(
+          "The integration must be active and verified. Refresh integration settings.",
+        );
+      }
+      const bindings = await organizationPoyntPaymentApi.terminals(
+        organizationId,
+        summary.integrationConfigurationId,
+      );
+      if (!bindings.success) throw new Error(bindings.error.message);
+      const original = bindings.data.find(
+        (binding) => binding.bindingId === target.bindingId,
+      );
+      if (
+        !original ||
+        original.active ||
+        original.posDeviceId !== target.posDeviceId ||
+        original.storeId !== target.storeId ||
+        original.poyntTerminalId !== target.poyntTerminalId ||
+        original.poyntStoreId !== target.poyntStoreId ||
+        original.poyntBusinessId !== target.poyntBusinessId
+      ) {
+        throw new Error(
+          "The terminal binding has changed. Close and reopen terminal maintenance.",
+        );
+      }
+      if (
+        current.providerBusinessId !== original.poyntBusinessId ||
+        (current.providerStoreId &&
+          current.providerStoreId !== original.poyntStoreId)
+      ) {
+        throw new Error(
+          "The original terminal no longer matches the configured merchant or provider store.",
+        );
+      }
+      if (
+        bindings.data.some(
+          (binding) =>
+            binding.active &&
+            binding.poyntTerminalId === original.poyntTerminalId,
+        )
+      ) {
+        throw new Error(
+          "This terminal already has an active binding. Refresh terminal maintenance.",
+        );
+      }
+      const result = await organizationPoyntPaymentApi.updateTerminal(
+        organizationId,
+        summary.integrationConfigurationId,
+        original.bindingId,
         {
-          text: "Deactivate",
-          style: "destructive",
-          onPress: () =>
-            void organizationPoyntPaymentApi
-              .deactivateTerminal(
-                organizationId,
-                summary.integrationConfigurationId,
-                bindingId,
-              )
-              .then((result) => {
-                if (!result.success) throw new Error(result.error.message);
-                return loadConfigurations().then(() =>
-                  setTerminalRefreshVersion((version) => version + 1),
-                );
-              })
-              .catch((deactivateError: unknown) =>
-                setError(
-                  deactivateError instanceof Error
-                    ? deactivateError.message
-                    : "Unable to deactivate the terminal.",
-                ),
-              ),
+          storeId: original.storeId,
+          deviceName: original.deviceName,
+          poyntStoreId: original.poyntStoreId,
+          poyntTerminalId: original.poyntTerminalId,
+          active: true,
         },
-      ],
-    );
+      );
+      if (!result.success) throw new Error(result.error.message);
+      if (
+        !result.data.active ||
+        result.data.bindingId !== original.bindingId ||
+        result.data.posDeviceId !== original.posDeviceId
+      ) {
+        throw new Error(
+          "Reactivation could not be confirmed. Close and reopen terminal maintenance before retrying.",
+        );
+      }
+      setConfigurations((old) =>
+        old.map((c) => ({
+          ...c,
+          terminalBindings: c.terminalBindings.map((b) =>
+            b.bindingId === original.bindingId ? result.data : b,
+          ),
+        })),
+      );
+      setReactivateTarget(null);
+      setTerminalFilter("Active");
+      setMessage(`${original.deviceName} reactivated.`);
+      try {
+        await loadConfigurations();
+        setTerminalRefreshVersion((v) => v + 1);
+      } catch {
+        setError(
+          "Terminal reactivated, but refreshing the list failed. Close and reopen terminal maintenance.",
+        );
+      }
+    } catch (err) {
+      setDeactivationError(
+        err instanceof Error
+          ? err.message
+          : "Unable to reactivate the terminal. Refresh before retrying if the outcome is uncertain.",
+      );
+    } finally {
+      deactivationInFlight.current = false;
+      setDeactivating(false);
+    }
   };
   const openAssignment = () => {
+    if (!integrationActive || deactivating) return;
     resetAssignment();
     setShowAssignment(true);
     setShowConfigurationDetails(false);
@@ -373,8 +609,9 @@ export function PoyntStoreTerminalManager({
           {summary.integrationName} / Poynt
         </Text>
         <Text variant="bodySmall" color="textMuted">
-          Select a Memgine Store first. Poynt assignment is verified before it
-          is saved.
+          {integrationActive
+            ? "Select a Memgine Store first. Poynt assignment is verified before it is saved."
+            : "Inactive integration — legacy terminal cleanup only. New assignments are unavailable."}
         </Text>
       </View>
       <ReferenceSelect
@@ -415,17 +652,27 @@ export function PoyntStoreTerminalManager({
             </Text>
             <Text
               variant="bodySmall"
-              color={isConfigured ? "success" : "textMuted"}
+              color={
+                integrationActive && isConfigured ? "success" : "textMuted"
+              }
             >
-              {isConfigured
-                ? "✓ Configured"
-                : needsCompletion
-                  ? "Existing assignment · Setup incomplete"
-                  : "Not configured"}
+              {!integrationActive
+                ? "Inactive integration"
+                : isConfigured
+                  ? "✓ Configured"
+                  : needsCompletion
+                    ? "Existing assignment · Setup incomplete"
+                    : "Not configured"}
             </Text>
           </View>
 
-          {isConfigured || needsCompletion ? (
+          {!integrationActive ? (
+            <Text variant="bodySmall" color="textMuted">
+              {activeBindings.length
+                ? "Legacy terminal bindings remain registered. Deactivate them after resolving outstanding payments."
+                : "No active legacy terminal bindings for this Store."}
+            </Text>
+          ) : isConfigured || needsCompletion ? (
             <View style={styles.summaryColumns}>
               <View style={styles.summaryColumn}>
                 <Text variant="caption" color="textMuted">
@@ -456,7 +703,7 @@ export function PoyntStoreTerminalManager({
             </Text>
           )}
 
-          {needsCompletion ? (
+          {integrationActive && needsCompletion ? (
             <Text variant="bodySmall" color="textMuted">
               An existing terminal is assigned. Complete setup to verify its
               Poynt Store and catalog without creating a duplicate terminal
@@ -464,12 +711,55 @@ export function PoyntStoreTerminalManager({
             </Text>
           ) : null}
 
-          {activeBindings.length > 0 ? (
+          {!loading ? (
             <View style={{ gap: theme.spacing.sm }}>
               <Text variant="body" color="text">
-                Terminals ({activeBindings.length})
+                Terminals ({visibleBindings.length})
               </Text>
-              {activeBindings.map((binding) => (
+              <View style={styles.summaryActions}>
+                {(["Active", "Inactive", "All"] as const).map((filter) => (
+                  <Pressable
+                    key={filter}
+                    disabled={deactivating || saving}
+                    onPress={() => setTerminalFilter(filter)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: terminalFilter === filter }}
+                    style={[
+                      styles.filterAction,
+                      {
+                        borderColor: theme.colors.border,
+                        backgroundColor:
+                          terminalFilter === filter
+                            ? theme.colors.primary
+                            : theme.colors.surfaceAlt,
+                      },
+                    ]}
+                  >
+                    <Text
+                      variant="bodySmall"
+                      color={terminalFilter === filter ? "background" : "text"}
+                    >
+                      {filter} (
+                      {filter === "Active"
+                        ? activeBindings.length
+                        : filter === "Inactive"
+                          ? inactiveBindings.length
+                          : activeBindings.length + inactiveBindings.length}
+                      )
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {visibleBindings.length === 0 ? (
+                <Text variant="bodySmall" color="textMuted">
+                  No{" "}
+                  {terminalFilter === "All"
+                    ? "registered"
+                    : terminalFilter.toLowerCase()}{" "}
+                  terminals for this Store.
+                </Text>
+              ) : null}
+              {visibleBindings.map((binding) => (
                 <View
                   key={binding.bindingId}
                   style={[
@@ -482,27 +772,48 @@ export function PoyntStoreTerminalManager({
                       {binding.deviceName}
                     </Text>
                     <Text variant="bodySmall" color="textMuted">
-                      Active · {storeName(binding.poyntStoreId)}
+                      {binding.active
+                        ? integrationActive
+                          ? "Active"
+                          : "Legacy binding · inactive integration"
+                        : "Deactivated"}{" "}
+                      · {storeName(binding.poyntStoreId)}
                     </Text>
                     <Text variant="caption" color="textMuted">
                       Device ID: {binding.poyntTerminalId}
                     </Text>
                   </View>
-                  <Pressable
-                    onPress={() =>
-                      deactivate(binding.bindingId, binding.deviceName)
-                    }
-                  >
-                    <Text variant="bodySmall" color="danger">
-                      Deactivate
+                  {binding.active ? (
+                    <Pressable
+                      disabled={deactivating || saving}
+                      onPress={() =>
+                        deactivate(binding.bindingId, binding.deviceName)
+                      }
+                    >
+                      <Text variant="bodySmall" color="danger">
+                        Deactivate
+                      </Text>
+                    </Pressable>
+                  ) : canReactivate ? (
+                    <Pressable
+                      disabled={deactivating || saving}
+                      onPress={() => reactivate(binding)}
+                    >
+                      <Text variant="bodySmall" color="primary">
+                        Reactivate
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Text variant="caption" color="textMuted">
+                      View only
                     </Text>
-                  </Pressable>
+                  )}
                 </View>
               ))}
             </View>
           ) : null}
 
-          {isConfigured && !showAssignment ? (
+          {integrationActive && isConfigured && !showAssignment ? (
             <View style={styles.summaryActions}>
               <Pressable
                 onPress={() => {
@@ -532,7 +843,7 @@ export function PoyntStoreTerminalManager({
                 </Text>
               </Pressable>
             </View>
-          ) : !isConfigured && !showAssignment ? (
+          ) : integrationActive && !isConfigured && !showAssignment ? (
             <Pressable
               onPress={openAssignment}
               style={[styles.action, { backgroundColor: theme.colors.primary }]}
@@ -564,7 +875,7 @@ export function PoyntStoreTerminalManager({
         </View>
       ) : null}
 
-      {showAssignment ? (
+      {integrationActive && showAssignment ? (
         <View
           style={[
             styles.panel,
@@ -744,7 +1055,77 @@ export function PoyntStoreTerminalManager({
           </Pressable>
         </View>
       ) : null}
-      <Pressable onPress={onClose} style={styles.cancel}>
+      <Modal
+        visible={deactivateTarget !== null}
+        onClose={() => {
+          if (!deactivationInFlight.current) setDeactivateTarget(null);
+        }}
+        title="Deactivate terminal"
+      >
+        <View style={{ gap: theme.spacing.md }}>
+          <Text variant="body">Deactivate {deactivateTarget?.name}?</Text>
+          <Text variant="bodySmall" color="textMuted">
+            This revokes the Memgine terminal binding. The physical Poynt
+            terminal and historical transactions are unchanged. Resolve any
+            outstanding payments first.
+          </Text>
+          {integrationActive && activeBindings.length === 1 ? (
+            <Text color="danger">
+              This is the last configured active terminal for this Store in this
+              integration.
+            </Text>
+          ) : null}
+          {deactivationError ? (
+            <Text color="danger">{deactivationError}</Text>
+          ) : null}
+          <Button
+            label="Cancel"
+            variant="outline"
+            disabled={deactivating}
+            onPress={() => setDeactivateTarget(null)}
+          />
+          <Button
+            label={deactivating ? "Deactivating…" : "Deactivate"}
+            disabled={deactivating}
+            onPress={() => void confirmDeactivate()}
+          />
+        </View>
+      </Modal>
+      <Modal
+        visible={reactivateTarget !== null}
+        onClose={() => {
+          if (!deactivationInFlight.current) setReactivateTarget(null);
+        }}
+        title="Reactivate terminal"
+      >
+        <View style={{ gap: theme.spacing.md }}>
+          <Text variant="body">Reactivate {reactivateTarget?.deviceName}?</Text>
+          <Text variant="bodySmall" color="textMuted">
+            Restore the original Memgine terminal binding and POS device for
+            this Store. Historical transactions are unchanged. Confirm that this
+            terminal is still intended for operational use.
+          </Text>
+          {deactivationError ? (
+            <Text color="danger">{deactivationError}</Text>
+          ) : null}
+          <Button
+            label="Cancel"
+            variant="outline"
+            disabled={deactivating}
+            onPress={() => setReactivateTarget(null)}
+          />
+          <Button
+            label={deactivating ? "Reactivating…" : "Reactivate"}
+            disabled={deactivating || !canReactivate}
+            onPress={() => void confirmReactivate()}
+          />
+        </View>
+      </Modal>
+      <Pressable
+        disabled={deactivating}
+        onPress={onClose}
+        style={styles.cancel}
+      >
         <Text variant="body" color="text">
           Close
         </Text>
@@ -788,6 +1169,13 @@ const styles = StyleSheet.create({
   summaryColumns: { flexDirection: "row", flexWrap: "wrap", gap: 16 },
   summaryColumn: { flexGrow: 1, flexBasis: 180, gap: 5 },
   summaryActions: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  filterAction: {
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    minHeight: 36,
+    justifyContent: "center",
+  },
   secondaryAction: {
     flexGrow: 1,
     flexBasis: 170,

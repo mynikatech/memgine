@@ -133,7 +133,13 @@ export default function OrgAdminProducts() {
   const org = routeOrganizationId ?? organization?.id ?? "";
   const router = useRouter();
   const theme = useTheme();
-  const { height: viewportHeight } = useWindowDimensions();
+  const { height: viewportHeight, width: viewportWidth } =
+    useWindowDimensions();
+  const syncModalWidth =
+    Platform.OS === "web"
+      ? Math.min(1400, Math.floor(viewportWidth * 0.92))
+      : viewportWidth;
+  const wideSyncLayout = Platform.OS === "web" && viewportWidth >= 1000;
   const [catalogs, setCatalogs] = useState<OrganizationProductCatalog[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationConfiguration[]>(
     [],
@@ -291,11 +297,39 @@ export default function OrgAdminProducts() {
     [],
   );
   const [bulkCandidatesLoading, setBulkCandidatesLoading] = useState(false);
+  const [bulkIncludeLegacy, setBulkIncludeLegacy] = useState(false);
+  const [bulkCandidatesReady, setBulkCandidatesReady] = useState(false);
+  const [previewIncludeLegacy, setPreviewIncludeLegacy] = useState(false);
+  const [bulkOperationalProductIds, setBulkOperationalProductIds] = useState<
+    Set<string>
+  >(new Set());
+  const [bulkOperationalStoreIds, setBulkOperationalStoreIds] = useState<
+    Map<string, Set<string>>
+  >(new Map());
+  const [previewOperationalProductIds, setPreviewOperationalProductIds] =
+    useState<Set<string>>(new Set());
   const [bulkError, setBulkError] = useState<string>();
   const [bulkSelections, setBulkSelections] = useState<Record<string, string>>(
     {},
   );
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkSearch, setBulkSearch] = useState("");
+  const [bulkFilter, setBulkFilter] = useState("ALL");
+  const [bulkCategory, setBulkCategory] = useState("");
+  const [bulkCreateIds, setBulkCreateIds] = useState<string[]>([]);
+  const [bulkTargetSearch, setBulkTargetSearch] = useState<
+    Record<string, string>
+  >({});
+  const [bulkOpenTarget, setBulkOpenTarget] = useState("");
+  const [bulkRetryLocked, setBulkRetryLocked] = useState(false);
+  const [bulkRecoveryConfirmed, setBulkRecoveryConfirmed] = useState(false);
+  const bulkBatch = useRef<{
+    org: string;
+    previewId: string;
+    rowIds: string[];
+    key: string;
+  } | null>(null);
+  const bulkInFlight = useRef(false);
   const [bulkReviewConfirmed, setBulkReviewConfirmed] = useState(false);
   const [previewLinkNotice, setPreviewLinkNotice] = useState<string>();
   const [partialSelections, setPartialSelections] = useState<string[]>([]);
@@ -403,6 +437,7 @@ export default function OrgAdminProducts() {
       const poyntIntegrations = integrations.filter(
         (integration) =>
           !integration.isDeleted &&
+          integration.integrationStatusId === "status-active" &&
           integration.provider.trim().toUpperCase() === "POYNT",
       );
       const [runtimeResult, configurationResults] = await Promise.all([
@@ -441,6 +476,13 @@ export default function OrgAdminProducts() {
 
       const contexts = new Map<string, CatalogMaintenanceContext>();
       for (const { integration, result } of configurationResults) {
+        // Only the assigned active integration supplies this Store's operational catalog.
+        if (
+          !runtimeResult.success ||
+          runtimeResult.data.source?.integrationConfigurationId !==
+            integration.id
+        )
+          continue;
         if (!result.success) {
           continue;
         }
@@ -450,7 +492,11 @@ export default function OrgAdminProducts() {
         if (!configuration) continue;
         const externalCatalogId =
           configuration.effectiveCatalogId?.trim() || null;
-        if (!externalCatalogId) continue;
+        if (
+          !externalCatalogId ||
+          externalCatalogId !== runtimeResult.data.source?.catalogId
+        )
+          continue;
         const pairKey = `${integration.id}:${externalCatalogId}`;
         const linkedCatalogs = externalCatalogId
           ? catalogs.filter(
@@ -478,8 +524,8 @@ export default function OrgAdminProducts() {
           externalCatalogName: configuration.effectiveCatalogName,
           productCatalogId: linkedCatalog?.productCatalogId,
           catalogName: linkedCatalog?.catalogName,
-          available: Boolean(linkedCatalog),
-          canSynchronize: Boolean(linkedCatalog && externalCatalogId),
+          available: Boolean(linkedCatalog?.active),
+          canSynchronize: Boolean(linkedCatalog?.active && externalCatalogId),
           reason,
         });
       }
@@ -1127,7 +1173,7 @@ export default function OrgAdminProducts() {
       partialIdempotencyKey.current = null;
       setPreviewLinkNotice(undefined);
       setSuccessMessage(
-        `Partial synchronization complete: ${result.data.createdCount} new Memgine Products created and ${result.data.mappedCount} Ajax mappings synchronized. Generate a fresh preview to continue.`,
+        `Partial synchronization complete: ${result.data.createdCount} new Memgine Products created and ${result.data.mappedCount} mappings synchronized. Generate a fresh preview to continue.`,
       );
       await load();
     } catch {
@@ -1176,24 +1222,90 @@ export default function OrgAdminProducts() {
     Object.prototype.hasOwnProperty.call(posPreview.summary, action)
       ? posPreview.summary[action]
       : "—";
+  // Cross-store matching is allowed only for products with a mapping to an
+  // assigned ACTIVE integration/catalog, or an active standalone manual catalog.
+  // Historical canonical ownership alone does not determine availability.
+  const loadOperationalCandidateIds = async (items: OrganizationProduct[]) => {
+    const activeIds = new Set(
+      integrations
+        .filter(
+          (i) => !i.isDeleted && i.integrationStatusId === "status-active",
+        )
+        .map((i) => i.id),
+    );
+    const sources = await Promise.all(
+      stores.map(async (store) => ({
+        storeId: store.id,
+        result: await catalogSourceApi.get(org, store.id),
+      })),
+    );
+    if (sources.some(({ result }) => !result.success))
+      throw new Error(
+        "Unable to verify all Store catalog sources. Refresh before selecting existing products.",
+      );
+    const operationalIds = new Set<string>();
+    const operationalStoreIds = new Map<string, Set<string>>();
+    for (const { storeId, result } of sources) {
+      if (!result.success) continue;
+      const source = result.data.source;
+      if (!source || !activeIds.has(source.integrationConfigurationId))
+        continue;
+      for (const m of mappings) {
+        if (
+          m.active &&
+          m.productId &&
+          m.storeId === storeId &&
+          m.integrationConfigurationId === source.integrationConfigurationId &&
+          mappingExternalCatalogId(m) === source.catalogId
+        ) {
+          operationalIds.add(m.productId);
+          const productStores =
+            operationalStoreIds.get(m.productId) ?? new Set<string>();
+          productStores.add(storeId);
+          operationalStoreIds.set(m.productId, productStores);
+        }
+      }
+    }
+    const manualIds = new Set(
+      catalogs
+        .filter((c) => c.active && !c.integrationConfigurationId)
+        .map((c) => c.productCatalogId),
+    );
+    for (const item of items) {
+      if (item.productCatalogId && manualIds.has(item.productCatalogId))
+        operationalIds.add(item.productId);
+    }
+    return { operationalIds, operationalStoreIds };
+  };
   const openPreviewResolution = async (row: CommerceCatalogSyncPreviewRow) => {
     if (row.action !== "NEW" && row.action !== "CONFLICT") return;
     setResolvingPreviewRow(row);
     setSelectedCanonicalProductId("");
     setPreviewCandidateSearch(row.productName);
     setPreviewCandidates([]);
+    setPreviewIncludeLegacy(false);
+    setPreviewOperationalProductIds(new Set());
     setPreviewCandidatesError(undefined);
     setPreviewCandidatesLoading(true);
-    const result = await organizationProductApi.products(org);
-    setPreviewCandidatesLoading(false);
-    if (!result.success) {
+    try {
+      const result = await organizationProductApi.products(org);
+      if (!result.success)
+        throw new Error(
+          result.error?.message ??
+            "Could not retrieve existing Memgine Products.",
+        );
+      const { operationalIds } = await loadOperationalCandidateIds(result.data);
+      setPreviewOperationalProductIds(operationalIds);
+      setPreviewCandidates(result.data);
+    } catch (err) {
       setPreviewCandidatesError(
-        result.error?.message ??
-          "Could not retrieve existing Memgine Products.",
+        err instanceof Error
+          ? err.message
+          : "Unable to load existing products.",
       );
-      return;
+    } finally {
+      setPreviewCandidatesLoading(false);
     }
-    setPreviewCandidates(result.data);
   };
   const formatMinor = (minor: number, currency: string) =>
     `${currency} ${(minor / 100).toFixed(2)}`;
@@ -1272,6 +1384,8 @@ export default function OrgAdminProducts() {
       (product) =>
         product.organizationId === org &&
         product.active &&
+        (previewIncludeLegacy ||
+          previewOperationalProductIds.has(product.productId)) &&
         (!term ||
           [
             product.productName,
@@ -1291,11 +1405,23 @@ export default function OrgAdminProducts() {
           a.productName.localeCompare(b.productName),
       )
       .slice(0, 100);
-  }, [resolvingPreviewRow, previewCandidateSearch, previewCandidates, org]);
+  }, [
+    resolvingPreviewRow,
+    previewCandidateSearch,
+    previewCandidates,
+    org,
+    previewIncludeLegacy,
+    previewOperationalProductIds,
+  ]);
   const newPreviewRows = useMemo(
     () =>
       posPreview?.rows.filter(
-        (row) => row.action === "NEW" && row.eligibleForApply,
+        (row) =>
+          row.action === "NEW" &&
+          row.eligibleForApply &&
+          row.active &&
+          !row.mappingId &&
+          !row.canonicalProductId,
       ) ?? [],
     [posPreview],
   );
@@ -1306,7 +1432,12 @@ export default function OrgAdminProducts() {
       const name = normalize(row.productName);
       const sku = normalize(row.externalSku);
       const candidates = bulkCandidates.filter((candidate) => {
-        if (!candidate.active || candidate.organizationId !== org) return false;
+        if (
+          !candidate.active ||
+          candidate.organizationId !== org ||
+          !bulkOperationalProductIds.has(candidate.productId)
+        )
+          return false;
         const sameName =
           Boolean(name) && normalize(candidate.productName) === name;
         const sameSku =
@@ -1326,7 +1457,28 @@ export default function OrgAdminProducts() {
         suggested: candidates.length === 1 ? candidates[0] : null,
       };
     });
-  }, [newPreviewRows, bulkCandidates, mappings, org]);
+  }, [
+    newPreviewRows,
+    bulkCandidates,
+    mappings,
+    org,
+    bulkOperationalProductIds,
+  ]);
+  // Compact summary uses only mappings to assigned active Store catalog sources.
+  const bulkSuggestionStoreSummary = (candidates: OrganizationProduct[]) => {
+    const storeIds = new Set<string>();
+    for (const candidate of candidates) {
+      bulkOperationalStoreIds
+        .get(candidate.productId)
+        ?.forEach((id) => storeIds.add(id));
+    }
+    if (storeIds.size > 1) return ` · ${storeIds.size} stores`;
+    if (storeIds.size === 1) {
+      const storeId = [...storeIds][0];
+      return ` · ${stores.find((store) => store.id === storeId)?.name || "1 store"}`;
+    }
+    return candidates.length ? " · No operational POS store link" : "";
+  };
   // W230-D: candidate categories belong to the external Store snapshot, not
   // necessarily the canonical Product (whose POS-managed category may be NULL).
   const candidateExternalLinks = (productId: string) =>
@@ -1384,20 +1536,150 @@ export default function OrgAdminProducts() {
   };
   const bulkSelectedEntries = useMemo(
     () =>
-      bulkMatchSuggestions.flatMap(({ row, candidates }) => {
-        const product = candidates.find(
-          (candidate) => candidate.productId === bulkSelections[row.rowId],
+      bulkMatchSuggestions.flatMap(({ row }) => {
+        const product = bulkCandidates.find(
+          (candidate) =>
+            candidate.active &&
+            candidate.organizationId === org &&
+            candidate.productId === bulkSelections[row.rowId] &&
+            (bulkIncludeLegacy ||
+              bulkOperationalProductIds.has(candidate.productId)),
         );
         return product ? [{ row, product }] : [];
       }),
-    [bulkMatchSuggestions, bulkSelections],
+    [
+      bulkMatchSuggestions,
+      bulkSelections,
+      bulkCandidates,
+      org,
+      bulkIncludeLegacy,
+      bulkOperationalProductIds,
+    ],
   );
+  const bulkCategoryOptions = useMemo(
+    () =>
+      [
+        ...new Set(
+          newPreviewRows.flatMap((row) =>
+            (row.externalCategories ?? []).map(
+              (c) => c.categoryName?.trim() || "Unnamed category",
+            ),
+          ),
+        ),
+      ].sort(),
+    [newPreviewRows],
+  );
+  const bulkVisibleRows = bulkMatchSuggestions.filter(({ row, candidates }) => {
+    const selected =
+      Boolean(bulkSelections[row.rowId]) || bulkCreateIds.includes(row.rowId);
+    const term = bulkSearch.trim().toLocaleLowerCase();
+    return (
+      (!term ||
+        [
+          row.productName,
+          row.externalSku,
+          row.externalProductId,
+          row.externalVariantId,
+          previewCategoryLabel(row),
+        ].some((v) => v?.toLocaleLowerCase().includes(term))) &&
+      (!bulkCategory ||
+        (row.externalCategories ?? []).some(
+          (c) =>
+            (c.categoryName?.trim() || "Unnamed category") === bulkCategory,
+        )) &&
+      (bulkFilter === "ALL" ||
+        (bulkFilter === "SELECTED" && selected) ||
+        (bulkFilter === "UNIQUE" && candidates.length === 1) ||
+        (bulkFilter === "MULTIPLE" && candidates.length > 1) ||
+        (bulkFilter === "NONE" && candidates.length === 0))
+    );
+  });
+  const bulkNewIds = bulkCreateIds.filter(
+    (id) =>
+      newPreviewRows.some(
+        (r) =>
+          r.rowId === id && r.active && !r.mappingId && !r.canonicalProductId,
+      ) && !bulkSelections[id],
+  );
+  const bulkCount = bulkNewIds.length + bulkSelectedEntries.length;
+  // Filters change visibility, not the selected synchronization batch.
+  const bulkSelectedRowIds = new Set([
+    ...bulkNewIds,
+    ...bulkSelectedEntries.map(({ row }) => row.rowId),
+  ]);
+  const bulkVisibleRowIds = new Set(
+    bulkVisibleRows.map(({ row }) => row.rowId),
+  );
+  const bulkHiddenSelectedIds = [...bulkSelectedRowIds].filter(
+    (id) => !bulkVisibleRowIds.has(id),
+  );
+  const bulkHiddenSelectedCount = bulkHiddenSelectedIds.length;
+  const bulkVisibleSelectedCount = bulkCount - bulkHiddenSelectedCount;
+  const showAllBulkSelected = () => {
+    if (bulkSaving || bulkRetryLocked || bulkInFlight.current) return;
+    setBulkSearch("");
+    setBulkCategory("");
+    setBulkFilter("SELECTED");
+  };
+  const clearHiddenBulkSelections = () => {
+    if (bulkSaving || bulkRetryLocked || bulkInFlight.current) return;
+    const hiddenIds = new Set(bulkHiddenSelectedIds);
+    setBulkCreateIds((old) => old.filter((id) => !hiddenIds.has(id)));
+    setBulkSelections((old) =>
+      Object.fromEntries(
+        Object.entries(old).filter(([id]) => !hiddenIds.has(id)),
+      ),
+    );
+    setBulkReviewConfirmed(false);
+  };
+  const bulkCanSync = Boolean(
+    bulkCandidatesReady &&
+    posPreview?.fullCatalogComplete &&
+    posPreview.status === "READY" &&
+    !previewExpired &&
+    bulkCount > 0 &&
+    bulkCount <= 500,
+  );
+  const bulkChoose = (id: string, productId: string) => {
+    setBulkReviewConfirmed(false);
+    setBulkCreateIds((old) => old.filter((v) => v !== id));
+    setBulkSelections((old) => ({ ...old, [id]: productId }));
+  };
+  const bulkCreate = (ids: string[]) => {
+    setBulkReviewConfirmed(false);
+    setBulkSelections((old) => {
+      const next = { ...old };
+      ids.forEach((id) => delete next[id]);
+      return next;
+    });
+    setBulkCreateIds((old) => [...new Set([...old, ...ids])]);
+  };
+  const bulkClear = (id: string) => {
+    setBulkReviewConfirmed(false);
+    setBulkCreateIds((old) => old.filter((v) => v !== id));
+    setBulkSelections((old) => {
+      const next = { ...old };
+      delete next[id];
+      return next;
+    });
+  };
   const openBulkMatching = async () => {
-    if (!posPreview || previewExpired) return;
+    if (!posPreview || previewExpired || bulkBatch.current) return;
+    setBulkSearch("");
+    setBulkFilter("ALL");
+    setBulkCategory("");
+    setBulkCreateIds([]);
+    setBulkTargetSearch({});
+    setBulkOpenTarget("");
+    setBulkRetryLocked(false);
     setBulkError(undefined);
     setBulkSelections({});
     setBulkReviewConfirmed(false);
     setBulkCandidates([]);
+    setBulkIncludeLegacy(false);
+    setBulkCandidatesReady(false);
+    setBulkOperationalProductIds(new Set());
+    setBulkOperationalStoreIds(new Map());
     setShowBulkMatching(true);
     setBulkCandidatesLoading(true);
     try {
@@ -1407,89 +1689,126 @@ export default function OrgAdminProducts() {
           response.error?.message || "Unable to find Memgine Products.",
         );
       } else {
+        const { operationalIds, operationalStoreIds } =
+          await loadOperationalCandidateIds(response.data);
+        setBulkOperationalProductIds(operationalIds);
+        setBulkOperationalStoreIds(operationalStoreIds);
         setBulkCandidates(response.data);
+        setBulkCandidatesReady(true);
       }
-    } catch {
-      setBulkError("Unable to search existing Memgine Products.");
+    } catch (err) {
+      setBulkError(
+        err instanceof Error
+          ? err.message
+          : "Unable to search existing Memgine Products.",
+      );
     } finally {
       setBulkCandidatesLoading(false);
     }
   };
-  const saveBulkMatching = async () => {
+  const syncBulkSelected = async () => {
+    if (bulkInFlight.current || !posPreview || bulkSaving) return;
     if (
-      !posPreview ||
-      !bulkReviewConfirmed ||
-      bulkSaving ||
-      !bulkSelectedEntries.length
+      !bulkBatch.current &&
+      (!bulkCanSync || !bulkReviewConfirmed || bulkCandidatesLoading)
     )
       return;
+    bulkInFlight.current = true;
     setBulkSaving(true);
     setBulkError(undefined);
     try {
-      const response = await organizationProductApi.resolvePosCatalogBulk(
-        org,
-        posPreview.previewId,
-        {
-          selections: bulkSelectedEntries.map(({ row, product }) => ({
-            rowId: row.rowId,
-            canonicalProductId: product.productId,
-            expectedCanonicalProductVersionNo: product.versionNo,
-          })),
-        },
+      if (!bulkBatch.current) {
+        const rowIds = [
+          ...bulkNewIds,
+          ...bulkSelectedEntries.map((e) => e.row.rowId),
+        ];
+        if (bulkSelectedEntries.length) {
+          const resolved = await organizationProductApi.resolvePosCatalogBulk(
+            org,
+            posPreview.previewId,
+            {
+              selections: bulkSelectedEntries.map(({ row, product }) => ({
+                rowId: row.rowId,
+                canonicalProductId: product.productId,
+                expectedCanonicalProductVersionNo: product.versionNo,
+              })),
+            },
+          );
+          if (
+            !resolved.success ||
+            resolved.data.resolvedCount !== bulkSelectedEntries.length
+          ) {
+            // No product writes occur in bulk-resolve. Invalidate the local preview
+            // rather than retrying a potentially already-resolved NEW row.
+            setPosPreview(null);
+            setPartialSelections([]);
+            setPreviewLinkNotice(undefined);
+            setShowBulkMatching(false);
+            setShowPosSync(true);
+            setError(
+              "Link confirmation could not be verified. Fetch a fresh preview before continuing. No partial apply was requested.",
+            );
+            return;
+          }
+        }
+        bulkBatch.current = {
+          org,
+          previewId: posPreview.previewId,
+          rowIds,
+          key: `selective-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+        };
+        setBulkRetryLocked(true);
+      }
+      const batch = bulkBatch.current;
+      if (!batch) return;
+      const result = await organizationProductApi.partialApplyPosCatalogSync(
+        batch.org,
+        batch.previewId,
+        { approved: true, idempotencyKey: batch.key, rowIds: batch.rowIds },
       );
-      if (!response.success) {
+      if (!result.success) {
         setBulkError(
-          response.error?.message ||
-            "Bulk link review was rejected. Regenerate the preview if it expired.",
+          result.error?.message ||
+            "Synchronization not confirmed. Retry the same batch; selections are locked.",
         );
         return;
       }
-      const confirmedIds = new Set(
-        bulkSelectedEntries.map(({ row }) => row.rowId),
-      );
-      setPosPreview((previous) =>
-        previous
-          ? {
-              ...previous,
-              rows: previous.rows.map((row) => {
-                const selected = bulkSelectedEntries.find(
-                  (entry) => entry.row.rowId === row.rowId,
-                );
-                return selected
-                  ? {
-                      ...row,
-                      action: "MATCHED" as const,
-                      canonicalProductId: selected.product.productId,
-                      eligibleForApply: true,
-                      reason:
-                        "Administrator approved bulk canonical Product link",
-                    }
-                  : row;
-              }),
-              summary: {
-                ...previous.summary,
-                NEW: Math.max(
-                  0,
-                  (previous.summary.NEW ?? 0) - confirmedIds.size,
-                ),
-                MATCHED: (previous.summary.MATCHED ?? 0) + confirmedIds.size,
-              },
-            }
-          : previous,
-      );
-      setPreviewLinkNotice(
-        `${confirmedIds.size} external Products linked to existing Memgine Products in this preview. View under Matched or All records. Links take effect only on Apply.`,
-      );
-      setPreviewAction("MATCHED");
-      setPreviewSearch("");
+      bulkBatch.current = null;
+      setBulkRetryLocked(false);
       setShowBulkMatching(false);
+      setPosPreview(null);
+      setPartialSelections([]);
       setBulkSelections({});
+      setBulkCreateIds([]);
       setBulkReviewConfirmed(false);
-    } catch {
-      setBulkError(
-        "Could not confirm the bulk resolution. The preview was not changed locally; refresh its status before retrying.",
+      setPreviewLinkNotice(undefined);
+      partialIdempotencyKey.current = null;
+      setSuccessMessage(
+        `Selective synchronization complete: ${result.data.createdCount} new product${result.data.createdCount === 1 ? "" : "s"} created, ${result.data.mappedCount - result.data.createdCount} existing product${result.data.mappedCount - result.data.createdCount === 1 ? "" : "s"} linked. Generate a fresh preview to continue.`,
       );
+      setShowPosSync(true);
+      try {
+        await load();
+      } catch {
+        /* Apply already confirmed; do not retry it. */
+      }
+    } catch {
+      if (bulkBatch.current) {
+        setBulkError(
+          "Synchronization outcome uncertain. Retry the same batch to confirm the outcome.",
+        );
+      } else {
+        setPosPreview(null);
+        setPartialSelections([]);
+        setPreviewLinkNotice(undefined);
+        setShowBulkMatching(false);
+        setShowPosSync(true);
+        setError(
+          "Link confirmation outcome uncertain. Fetch a fresh preview before continuing. No partial apply was requested.",
+        );
+      }
     } finally {
+      bulkInFlight.current = false;
       setBulkSaving(false);
     }
   };
@@ -3511,6 +3830,7 @@ export default function OrgAdminProducts() {
           setShowApplyConfirmation(false);
         }}
         title="POS catalog preview"
+        maxWidth={syncModalWidth}
         scrollable={false}
       >
         {posPreview ? (
@@ -3664,7 +3984,7 @@ export default function OrgAdminProducts() {
                       }}
                     />
                     <Button
-                      label="Review Suggested Product Links"
+                      label="Review / Select POS Products"
                       variant="outline"
                       disabled={previewExpired || newPreviewRows.length === 0}
                       onPress={() => void openBulkMatching()}
@@ -4289,40 +4609,90 @@ export default function OrgAdminProducts() {
       <Modal
         visible={showBulkMatching}
         onClose={() => {
-          if (!bulkSaving) setShowBulkMatching(false);
+          if (!bulkSaving && !bulkRetryLocked && !bulkInFlight.current)
+            setShowBulkMatching(false);
         }}
-        title="Review Suggested Memgine Product Links"
+        title="Select & Synchronize POS Products"
+        maxWidth={syncModalWidth}
         scrollable={false}
       >
         <View
           style={{
-            height: viewportHeight * 0.78,
+            height: viewportHeight * 0.86,
+            flexShrink: 1,
             minHeight: 0,
             gap: theme.spacing.sm,
           }}
         >
-          <Text color="textMuted">
-            Suggestions are based on exact normalized names or external SKUs.
-            They are not automatically linked. Review each selected pair before
-            confirming. Unselected products remain NEW and will create a Memgine
-            Product on Apply.
-          </Text>
           <Text variant="bodyStrong">
-            {bulkSelectedEntries.length} selected / {newPreviewRows.length} NEW
-            Products
+            {bulkCount} selected · {bulkNewIds.length} create ·{" "}
+            {bulkSelectedEntries.length} link / {newPreviewRows.length} eligible
           </Text>
-          {bulkCandidatesLoading ? (
-            <Text>Finding existing Memgine Products…</Text>
+          {!bulkRetryLocked ? (
+            <View style={{ gap: theme.spacing.xs }}>
+              <Text variant="bodySmall" color="textMuted">
+                {bulkVisibleSelectedCount} visible selected ·{" "}
+                {bulkHiddenSelectedCount} hidden selected
+              </Text>
+              {bulkHiddenSelectedCount > 0 ? (
+                <>
+                  <Text variant="bodySmall" color="danger">
+                    {bulkHiddenSelectedCount} selected product
+                    {bulkHiddenSelectedCount === 1 ? " is" : "s are"} outside
+                    the current filters. Synchronization includes all{" "}
+                    {bulkCount} selected products.
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
+                      gap: theme.spacing.xs,
+                    }}
+                  >
+                    <Button
+                      label="Show all selected"
+                      size="sm"
+                      variant="outline"
+                      disabled={bulkSaving}
+                      onPress={showAllBulkSelected}
+                    />
+                    <Button
+                      label="Clear hidden selections"
+                      size="sm"
+                      variant="outline"
+                      disabled={bulkSaving}
+                      onPress={clearHiddenBulkSelections}
+                    />
+                  </View>
+                </>
+              ) : null}
+            </View>
           ) : null}
-          {bulkError ? <Text color="danger">{bulkError}</Text> : null}
-          {!bulkCandidatesLoading &&
-          bulkMatchSuggestions.filter(({ candidates }) => candidates.length > 0)
-            .length === 0 ? (
-            <Text>
-              No exact name or SKU candidates were found. Individual Product
-              search remains available.
-            </Text>
-          ) : null}
+          <Checkbox
+            value={bulkReviewConfirmed}
+            onValueChange={(value) => {
+              if (!bulkSaving && !bulkRetryLocked)
+                setBulkReviewConfirmed(value);
+            }}
+            label="I reviewed all selected products (including hidden selections) and approve their create/link decisions."
+          />
+          <Button
+            label={
+              bulkSaving
+                ? "Synchronizing…"
+                : bulkRetryLocked
+                  ? "Retry same batch"
+                  : bulkCount === 0
+                    ? "Sync Selected Products"
+                    : `Sync All ${bulkCount} Selected Product${bulkCount === 1 ? "" : "s"}`
+            }
+            disabled={
+              bulkSaving ||
+              (!bulkRetryLocked &&
+                (!bulkCanSync || !bulkReviewConfirmed || bulkCandidatesLoading))
+            }
+            onPress={() => void syncBulkSelected()}
+          />
           <ScrollView
             style={{
               flex: 1,
@@ -4344,53 +4714,305 @@ export default function OrgAdminProducts() {
             persistentScrollbar
             nestedScrollEnabled
           >
-            {bulkMatchSuggestions
-              .filter(({ candidates }) => candidates.length > 0)
-              .map(({ row, candidates, suggested }) => {
-                const picked = bulkSelections[row.rowId] ?? "";
-                return (
+            <Text color="textMuted">
+              Filters change which products are visible, not your selection.
+              Sync Selected includes all chosen products, even those hidden by
+              filters. All unselected products remain untouched.
+            </Text>
+            {bulkCandidatesLoading ? (
+              <Text>Finding existing Memgine Products…</Text>
+            ) : null}
+            {bulkError ? <Text color="danger">{bulkError}</Text> : null}
+            {!bulkRetryLocked ? (
+              <>
+                <Checkbox
+                  value={bulkIncludeLegacy}
+                  label="Include legacy / unavailable products in manual link search (migration only)"
+                  onValueChange={(value) => {
+                    if (bulkSaving || bulkCandidatesLoading) return;
+                    setBulkIncludeLegacy(value);
+                    setBulkReviewConfirmed(false);
+                    if (!value)
+                      setBulkSelections((old) =>
+                        Object.fromEntries(
+                          Object.entries(old).filter(([, id]) =>
+                            bulkOperationalProductIds.has(id),
+                          ),
+                        ),
+                      );
+                  }}
+                />
+                <Input
+                  value={bulkSearch}
+                  onChangeText={(value) => {
+                    if (bulkSaving || bulkRetryLocked) return;
+                    setBulkSearch(value);
+                    setBulkReviewConfirmed(false);
+                  }}
+                  placeholder="Search POS name, SKU, ID or category"
+                />
+                <ScrollView
+                  horizontal
+                  keyboardShouldPersistTaps="handled"
+                  style={{ flexGrow: 0 }}
+                  contentContainerStyle={{ gap: theme.spacing.xs }}
+                >
+                  {[
+                    ["ALL", "All"],
+                    ["SELECTED", "Selected"],
+                    ["UNIQUE", "Unique matches"],
+                    ["MULTIPLE", "Multiple matches"],
+                    ["NONE", "No match"],
+                  ].map(([key, label]) => (
+                    <Button
+                      key={key}
+                      label={label}
+                      size="sm"
+                      variant={bulkFilter === key ? undefined : "outline"}
+                      disabled={bulkSaving}
+                      onPress={() => {
+                        setBulkFilter(key);
+                        setBulkReviewConfirmed(false);
+                      }}
+                    />
+                  ))}
+                </ScrollView>
+                {bulkCategoryOptions.length ? (
+                  <ScrollView
+                    horizontal
+                    style={{ flexGrow: 0 }}
+                    contentContainerStyle={{ gap: theme.spacing.xs }}
+                  >
+                    <Button
+                      label="All categories"
+                      size="sm"
+                      variant={bulkCategory === "" ? undefined : "outline"}
+                      disabled={bulkSaving}
+                      onPress={() => {
+                        setBulkCategory("");
+                        setBulkReviewConfirmed(false);
+                      }}
+                    />
+                    {bulkCategoryOptions.map((category) => (
+                      <Button
+                        key={category}
+                        label={category}
+                        size="sm"
+                        variant={
+                          bulkCategory === category ? undefined : "outline"
+                        }
+                        disabled={bulkSaving}
+                        onPress={() => {
+                          setBulkCategory(category);
+                          setBulkReviewConfirmed(false);
+                        }}
+                      />
+                    ))}
+                  </ScrollView>
+                ) : null}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: theme.spacing.xs,
+                  }}
+                >
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    label="Create filtered as new"
+                    disabled={bulkSaving || !bulkVisibleRows.length}
+                    onPress={() =>
+                      bulkCreate(bulkVisibleRows.map((e) => e.row.rowId))
+                    }
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    label="Select filtered unique matches"
+                    disabled={
+                      bulkSaving ||
+                      bulkCandidatesLoading ||
+                      !bulkVisibleRows.some((e) => e.suggested)
+                    }
+                    onPress={() => {
+                      bulkVisibleRows.forEach((e) => {
+                        if (e.suggested)
+                          bulkChoose(e.row.rowId, e.suggested.productId);
+                      });
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    label="Clear all selections"
+                    disabled={bulkSaving || bulkCount === 0}
+                    onPress={() => {
+                      setBulkSelections({});
+                      setBulkCreateIds([]);
+                      setBulkReviewConfirmed(false);
+                    }}
+                  />
+                </View>
+              </>
+            ) : null}
+            {bulkCount > 500 ? (
+              <Text color="danger">Select at most 500 products per batch.</Text>
+            ) : null}
+            {bulkCategory ? (
+              <Text color="textMuted">Category: {bulkCategory}</Text>
+            ) : null}
+            {bulkVisibleRows.map(({ row, candidates, suggested }) => {
+              const picked = bulkSelections[row.rowId] ?? "";
+              const isNew = bulkCreateIds.includes(row.rowId);
+              const targetTerm = (bulkTargetSearch[row.rowId] || "")
+                .trim()
+                .toLocaleLowerCase();
+              const manualCandidates = targetTerm
+                ? bulkCandidates
+                    .filter(
+                      (p) =>
+                        p.active &&
+                        p.organizationId === org &&
+                        (bulkIncludeLegacy ||
+                          bulkOperationalProductIds.has(p.productId)) &&
+                        [
+                          p.productName,
+                          p.productCode,
+                          p.sku,
+                          p.catalogName,
+                          p.categoryName,
+                        ].some((v) =>
+                          v?.toLocaleLowerCase().includes(targetTerm),
+                        ),
+                    )
+                    .slice(0, 30)
+                : [];
+              const chosen = bulkCandidates.find((p) => p.productId === picked);
+              const displayedCandidates = [
+                ...new Map(
+                  [
+                    ...candidates.slice(0, 10),
+                    ...manualCandidates,
+                    ...(chosen ? [chosen] : []),
+                  ].map((p) => [p.productId, p]),
+                ).values(),
+              ];
+              return (
+                <View
+                  key={row.rowId}
+                  style={{
+                    gap: theme.spacing.xs,
+                    padding: theme.spacing.sm,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radius.md,
+                  }}
+                >
+                  <Text variant="bodyStrong">
+                    {row.productName} · {row.externalSku || "No SKU"}
+                  </Text>
+                  <Text color="textMuted">
+                    Importing category: {previewCategoryLabel(row)}
+                  </Text>
+                  <Text color="textMuted">
+                    {formatMinor(row.unitPriceMinor, row.currencyCode)}
+                    {row.externalVariantId
+                      ? ` · Variant ${row.externalVariantId}`
+                      : ""}
+                  </Text>
                   <View
-                    key={row.rowId}
                     style={{
+                      flexDirection: "row",
+                      flexWrap: "wrap",
                       gap: theme.spacing.xs,
-                      padding: theme.spacing.sm,
-                      borderWidth: 1,
-                      borderColor: theme.colors.border,
-                      borderRadius: theme.radius.md,
                     }}
                   >
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      label={isNew ? "✓ Create new" : "Create new"}
+                      disabled={bulkSaving || bulkRetryLocked}
+                      onPress={() => bulkCreate([row.rowId])}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      label="Link existing"
+                      disabled={
+                        bulkSaving || bulkRetryLocked || bulkCandidatesLoading
+                      }
+                      onPress={() =>
+                        setBulkOpenTarget((old) =>
+                          old === row.rowId ? "" : row.rowId,
+                        )
+                      }
+                    />
+                    {isNew || picked ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        label="Clear"
+                        disabled={bulkSaving || bulkRetryLocked}
+                        onPress={() => bulkClear(row.rowId)}
+                      />
+                    ) : null}
+                  </View>
+                  {picked && chosen ? (
                     <Text variant="bodyStrong">
-                      {row.productName} · {row.externalSku || "No SKU"}
+                      Link to: {chosen.productName} · {chosen.productCode}
                     </Text>
-                    <Text color="textMuted">
-                      Importing category: {previewCategoryLabel(row)}
-                    </Text>
-                    <Text color="textMuted">
-                      External Product ID: {row.externalProductId}
-                      {row.externalVariantId
-                        ? ` · Variant: ${row.externalVariantId}`
-                        : ""}
-                    </Text>
-                    <Text color="textMuted">
-                      {candidates.length === 1
-                        ? "One suggested match"
+                  ) : null}
+                  {bulkOpenTarget === row.rowId && !bulkRetryLocked ? (
+                    <Input
+                      value={bulkTargetSearch[row.rowId] || ""}
+                      onChangeText={(value) =>
+                        setBulkTargetSearch((old) => ({
+                          ...old,
+                          [row.rowId]: value,
+                        }))
+                      }
+                      placeholder="Search existing Memgine products"
+                    />
+                  ) : null}
+                  <Text color="textMuted">
+                    {candidates.length === 1
+                      ? "One suggested match"
+                      : candidates.length === 0
+                        ? "No suggested match"
                         : `${candidates.length} possible matches — select carefully`}
-                    </Text>
-                    {candidates.slice(0, 10).map((candidate) => (
+                    {bulkSuggestionStoreSummary(candidates)}
+                  </Text>
+                  <View
+                    style={{
+                      flexDirection: wideSyncLayout ? "row" : "column",
+                      flexWrap: wideSyncLayout ? "wrap" : "nowrap",
+                      gap: theme.spacing.sm,
+                    }}
+                  >
+                    {(bulkOpenTarget === row.rowId || (picked && !isNew)
+                      ? displayedCandidates
+                      : []
+                    ).map((candidate) => (
                       <Pressable
                         key={candidate.productId}
                         accessibilityRole="button"
-                        onPress={() => {
-                          setBulkReviewConfirmed(false);
-                          setBulkSelections((previous) => {
-                            const updated = { ...previous };
-                            if (updated[row.rowId] === candidate.productId)
-                              delete updated[row.rowId];
-                            else updated[row.rowId] = candidate.productId;
-                            return updated;
-                          });
+                        disabled={bulkSaving || bulkRetryLocked}
+                        onPress={() =>
+                          picked === candidate.productId
+                            ? bulkClear(row.rowId)
+                            : bulkChoose(row.rowId, candidate.productId)
+                        }
+                        style={{
+                          padding: theme.spacing.sm,
+                          width: wideSyncLayout ? "48%" : "100%",
+                          borderWidth: 1,
+                          borderRadius: theme.radius.md,
+                          borderColor:
+                            picked === candidate.productId
+                              ? theme.colors.primary
+                              : theme.colors.border,
                         }}
-                        style={{ paddingVertical: theme.spacing.xs }}
                       >
                         <Text>
                           {picked === candidate.productId ? "☑" : "☐"}{" "}
@@ -4399,6 +5021,9 @@ export default function OrgAdminProducts() {
                         <Text color="textMuted">
                           Canonical catalog:{" "}
                           {candidate.catalogName || "Memgine catalog"}
+                          {!bulkOperationalProductIds.has(candidate.productId)
+                            ? " · Legacy / unavailable"
+                            : ""}
                         </Text>
                         {candidateExternalLinks(candidate.productId).length ? (
                           candidateExternalLinks(candidate.productId).map(
@@ -4434,51 +5059,71 @@ export default function OrgAdminProducts() {
                         )}
                       </Pressable>
                     ))}
-                    {!picked && suggested ? (
-                      <Button
-                        label="Select unique suggestion"
-                        size="sm"
-                        variant="outline"
-                        onPress={() => {
-                          setBulkReviewConfirmed(false);
-                          setBulkSelections((previous) => ({
-                            ...previous,
-                            [row.rowId]: suggested.productId,
-                          }));
-                        }}
-                      />
-                    ) : null}
                   </View>
-                );
-              })}
+                  {!picked && !isNew && suggested ? (
+                    <Button
+                      label="Select unique suggestion"
+                      disabled={bulkSaving || bulkRetryLocked}
+                      size="sm"
+                      variant="outline"
+                      onPress={() => {
+                        if (!bulkSaving && !bulkRetryLocked)
+                          bulkChoose(row.rowId, suggested.productId);
+                      }}
+                    />
+                  ) : null}
+                </View>
+              );
+            })}
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: theme.spacing.sm,
+              }}
+            >
+              <Button
+                label="Cancel"
+                variant="outline"
+                disabled={bulkSaving || bulkRetryLocked}
+                onPress={() => setShowBulkMatching(false)}
+              />
+            </View>
+            {bulkRetryLocked ? (
+              <View style={{ gap: theme.spacing.xs }}>
+                <Text color="textMuted">
+                  Retry uses the original idempotency key. If retry cannot
+                  confirm the outcome, check the existing mappings before
+                  abandoning this batch and generating a fresh preview.
+                </Text>
+                <Checkbox
+                  value={bulkRecoveryConfirmed}
+                  onValueChange={(value) => {
+                    if (!bulkSaving) setBulkRecoveryConfirmed(value);
+                  }}
+                  label="I have checked the synchronization outcome and want to discard this preview."
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  label="Discard preview and return"
+                  disabled={bulkSaving || !bulkRecoveryConfirmed}
+                  onPress={() => {
+                    if (bulkInFlight.current) return;
+                    bulkBatch.current = null;
+                    setBulkRetryLocked(false);
+                    setBulkRecoveryConfirmed(false);
+                    setShowBulkMatching(false);
+                    setPosPreview(null);
+                    setPartialSelections([]);
+                    setPreviewLinkNotice(undefined);
+                    setShowPosSync(true);
+                    void load();
+                  }}
+                />
+              </View>
+            ) : null}
           </ScrollView>
-          <Checkbox
-            value={bulkReviewConfirmed}
-            onValueChange={setBulkReviewConfirmed}
-            label="I reviewed these specific Product pairs and approve the selected links."
-          />
-          <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
-            <Button
-              label="Cancel"
-              variant="outline"
-              disabled={bulkSaving}
-              onPress={() => setShowBulkMatching(false)}
-            />
-            <Button
-              label={
-                bulkSaving
-                  ? "Saving…"
-                  : `Confirm ${bulkSelectedEntries.length} Links`
-              }
-              disabled={
-                bulkSaving ||
-                bulkCandidatesLoading ||
-                !bulkReviewConfirmed ||
-                bulkSelectedEntries.length === 0
-              }
-              onPress={() => void saveBulkMatching()}
-            />
-          </View>
         </View>
       </Modal>
       <Modal
@@ -4488,6 +5133,7 @@ export default function OrgAdminProducts() {
           setSelectedCanonicalProductId("");
         }}
         title="Link to Existing Memgine Product"
+        maxWidth={syncModalWidth}
         scrollable
       >
         {resolvingPreviewRow ? (
@@ -4510,19 +5156,28 @@ export default function OrgAdminProducts() {
                   : "Metadata unavailable"}
             </Text>
             <Text color="textMuted">
-              Search across all Memgine catalogs. Selecting a Product assigns
-              this external item to its canonical identity during Apply. No
-              existing Product is merged or deleted. Leave the row NEW to create
-              a new canonical Product instead.
+              Search operational Memgine products by default. Selecting a
+              Product assigns this external item to its canonical identity
+              during Apply. No existing Product is merged or deleted. Leave the
+              row NEW to create a new canonical Product instead.
             </Text>
             <Input
-              label="Search existing Memgine Products (all organization catalogs)"
+              label="Search existing Memgine Products"
               value={previewCandidateSearch}
               onChangeText={(value) => {
                 setPreviewCandidateSearch(value);
                 setSelectedCanonicalProductId("");
               }}
               placeholder="Product name or internal code"
+            />
+            <Checkbox
+              value={previewIncludeLegacy}
+              label="Include legacy / unavailable products (migration only)"
+              onValueChange={(value) => {
+                if (savingResolution || previewCandidatesLoading) return;
+                setPreviewIncludeLegacy(value);
+                setSelectedCanonicalProductId("");
+              }}
             />
             {previewCandidatesLoading ? (
               <Text color="textMuted">Loading candidates…</Text>
@@ -4551,6 +5206,9 @@ export default function OrgAdminProducts() {
                 <Text color="textMuted">
                   Canonical catalog: {product.catalogName ?? "—"} · Code:{" "}
                   {product.productCode}
+                  {!previewOperationalProductIds.has(product.productId)
+                    ? " · Legacy / unavailable"
+                    : ""}
                 </Text>
                 {mappings
                   .filter(
@@ -4776,6 +5434,7 @@ export default function OrgAdminProducts() {
         visible={showReviewChanges}
         onClose={() => setShowReviewChanges(false)}
         title="Review POS synchronization changes"
+        maxWidth={syncModalWidth}
         scrollable={false}
       >
         {posPreview ? (
