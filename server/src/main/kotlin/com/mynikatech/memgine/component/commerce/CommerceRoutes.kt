@@ -103,6 +103,19 @@ fun Route.commerceRoutes(service: CommerceService) {
                     call.callId
                 ))
             }
+            
+            get("/products/{productId}/details") {
+                call.respond(
+                    ApiResponse.success(
+                        service.productDetailsRead(
+                            orgId(call),
+                            required(call.parameters["productId"]),
+                            call.authenticatedPrincipal().userId
+                        ),
+                        call.callId
+                    )
+                )
+            }
             post("/products/{productId}/resolve-mapping") {
                 call.respond(ApiResponse.success(
                     service.resolveProductMapping(

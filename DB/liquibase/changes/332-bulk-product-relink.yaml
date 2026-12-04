@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 332-bulk-product-relink
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/332-bulk-product-relink.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

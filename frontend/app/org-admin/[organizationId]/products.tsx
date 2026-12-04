@@ -23,6 +23,20 @@ import type { IntegrationConfiguration, Store } from "@/src/core";
 import { apis } from "@/src/data/data-registry";
 import { APP_ROUTES } from "@/src/constants/navigation";
 import { Ionicons } from "@expo/vector-icons";
+import {
+  MatchingRow,
+  MatchingFilters,
+  MatchingList,
+} from "@/src/ui/admin/ProductMatchingScreen";
+import {
+  ProductMatchComparison,
+  ProductMappingPreview,
+} from "@/src/ui/admin/ProductMatchComparison";
+import { ProductMatchingReview } from "@/src/ui/admin/ProductMatchingReview";
+import ProductDetailsDashboard from "@/src/ui/admin/ProductDetailsDashboard";
+import BulkProductRelink from "@/src/ui/admin/BulkProductRelink";
+import { classifyProductMatch } from "@/src/ui/admin/product-link-matching";
+import { reviewedCatalogApply } from "@/src/data/api/commerce-manual-relink-api";
 
 import {
   pickBrandingAsset,
@@ -49,12 +63,6 @@ import {
 import { catalogScopedProductsApi } from "@/src/data/api/catalog-scoped-products-api";
 import { CommerceStoreCatalogSourceApi } from "@/src/data/api/commerce-store-catalog-source-api";
 import { organizationPoyntOperationalApi } from "@/src/data/api/platform-poynt-payment-api";
-import {
-  commerceManualRelinkApi,
-  type CommerceManualRelinkPreview,
-  type CommerceManualRelinkCandidate,
-} from "@/src/data/api/commerce-manual-relink-api";
-
 type ProductSection = "PRODUCTS" | "MAPPINGS" | "SYNCHRONIZATION";
 
 type CatalogMaintenanceContext = {
@@ -139,7 +147,6 @@ export default function OrgAdminProducts() {
     Platform.OS === "web"
       ? Math.min(1400, Math.floor(viewportWidth * 0.92))
       : viewportWidth;
-  const wideSyncLayout = Platform.OS === "web" && viewportWidth >= 1000;
   const [catalogs, setCatalogs] = useState<OrganizationProductCatalog[]>([]);
   const [integrations, setIntegrations] = useState<IntegrationConfiguration[]>(
     [],
@@ -224,32 +231,52 @@ export default function OrgAdminProducts() {
   const [mappingProduct, setMappingProduct] =
     useState<OrganizationProduct | null>(null);
   const [selectedMappingId, setSelectedMappingId] = useState("");
-  const [relinkMapping, setRelinkMapping] =
-    useState<OrganizationCommerceProductMapping | null>(null);
-  const [relinkTargetId, setRelinkTargetId] = useState("");
-  const [relinkSearch, setRelinkSearch] = useState("");
-  const [relinkCandidates, setRelinkCandidates] = useState<
-    CommerceManualRelinkCandidate[]
-  >([]);
-  const [relinkCandidatesLoading, setRelinkCandidatesLoading] = useState(false);
-  const [relinkCandidatesError, setRelinkCandidatesError] = useState<string>();
   const [mappingSearch, setMappingSearch] = useState("");
-  const [expandedProductDetailsId, setExpandedProductDetailsId] = useState<
-    string | null
-  >(null);
-  const [expandedProductTechnicalId, setExpandedProductTechnicalId] = useState<
-    string | null
-  >(null);
+  const [mappingFilter, setMappingFilter] = useState("ALL");
+  const [mappingDashboard, setMappingDashboard] = useState<{
+    products: OrganizationProduct[];
+    links: OrganizationCommerceProductMapping[];
+    scopeKey: string;
+  } | null>(null);
+  const [mappingDashboardError, setMappingDashboardError] = useState(false);
+  const [syncExpandedRow, setSyncExpandedRow] = useState("");
+  const [syncReview, setSyncReview] = useState(false);
+  const [syncAdvanced, setSyncAdvanced] = useState(false);
+  const [syncHelp, setSyncHelp] = useState(false);
+  const [bulkRelinkLoading, setBulkRelinkLoading] = useState(false);
+  const bulkRelinkInFlight = useRef(false);
+  const [bulkRelinkContext, setBulkRelinkContext] = useState<{
+    scope: {
+      organizationId: string;
+      storeId: string;
+      integrationConfigurationId: string;
+      externalCatalogId: string;
+    };
+    focusMappingId?: string;
+    sourceCatalogId: string;
+    eligibleCatalogIds: string[];
+    products: OrganizationProduct[];
+    sourceMappings: OrganizationCommerceProductMapping[];
+    allMappings: OrganizationCommerceProductMapping[];
+    operationalIds: Set<string>;
+    operationalMappingIds: Set<string>;
+    operationalStoreIds: Map<string, Set<string>>;
+  } | null>(null);
+
+  const [detailProduct, setDetailProduct] =
+    useState<OrganizationProduct | null>(null);
+  const [detailMappingId, setDetailMappingId] = useState<string | undefined>();
+  const [detailData, setDetailData] = useState<{
+    product?: OrganizationProduct;
+    links: OrganizationCommerceProductMapping[];
+    verified: boolean;
+    error?: string;
+  } | null>(null);
+  const detailRequest = useRef(0);
   const [expandedMappingDetailsId, setExpandedMappingDetailsId] = useState<
     string | null
   >(null);
-  const [expandedMappingTechnicalId, setExpandedMappingTechnicalId] = useState<
-    string | null
-  >(null);
   const [showCatalogTechnicalDetails, setShowCatalogTechnicalDetails] =
-    useState(false);
-  const [relinkReason, setRelinkReason] = useState("");
-  const [showRelinkTechnicalDetails, setShowRelinkTechnicalDetails] =
     useState(false);
   const [showMappingFixTechnicalDetails, setShowMappingFixTechnicalDetails] =
     useState(false);
@@ -257,11 +284,6 @@ export default function OrgAdminProducts() {
     useState<string | null>(null);
   const [showPreviewTechnicalDetails, setShowPreviewTechnicalDetails] =
     useState(false);
-  const [relinkPreview, setRelinkPreview] =
-    useState<CommerceManualRelinkPreview | null>(null);
-  const [relinkBusy, setRelinkBusy] = useState(false);
-  const [relinkError, setRelinkError] = useState<string>();
-
   const [resolvingMapping, setResolvingMapping] = useState(false);
   const [importRows, setImportRows] = useState<ProductImportRow[]>([]);
   const [preview, setPreview] = useState<ProductImportPreview[]>([]);
@@ -300,6 +322,9 @@ export default function OrgAdminProducts() {
   const [bulkIncludeLegacy, setBulkIncludeLegacy] = useState(false);
   const [bulkCandidatesReady, setBulkCandidatesReady] = useState(false);
   const [previewIncludeLegacy, setPreviewIncludeLegacy] = useState(false);
+  const [bulkEvidenceMappings, setBulkEvidenceMappings] = useState<
+    OrganizationCommerceProductMapping[]
+  >([]);
   const [bulkOperationalProductIds, setBulkOperationalProductIds] = useState<
     Set<string>
   >(new Set());
@@ -328,6 +353,7 @@ export default function OrgAdminProducts() {
     previewId: string;
     rowIds: string[];
     key: string;
+    createRowIds: string[];
   } | null>(null);
   const bulkInFlight = useRef(false);
   const [bulkReviewConfirmed, setBulkReviewConfirmed] = useState(false);
@@ -1061,13 +1087,141 @@ export default function OrgAdminProducts() {
       return selectedMaintenanceContext.externalCatalogName.trim();
     return linked?.catalogName?.trim() || "Catalog name unavailable";
   };
+  const dashboardReady =
+    mappingDashboard?.scopeKey ===
+    `${org}:${selectedStoreId}:${selectedMaintenanceContext?.key ?? ""}:${productsRefreshToken}`;
+  const dashboardProducts = useMemo(
+    () =>
+      new Map(
+        (dashboardReady ? mappingDashboard!.products : products).map((p) => [
+          p.productId,
+          p,
+        ]),
+      ),
+    [dashboardReady, mappingDashboard, products],
+  );
+  const dashboardEvidence = useMemo(() => {
+    const result = new Map<
+      string,
+      {
+        shared: boolean;
+        matches: OrganizationProduct[];
+        suggested: OrganizationProduct | null;
+      }
+    >();
+    if (!dashboardReady || !mappingDashboard) return result;
+    const byProduct = new Map<string, OrganizationCommerceProductMapping[]>();
+    for (const l of mappingDashboard.links)
+      if (l.productId) {
+        const list = byProduct.get(l.productId) || [];
+        list.push(l);
+        byProduct.set(l.productId, list);
+      }
+    const activeCatalogIds = new Set(
+      catalogs
+        .filter(
+          (c) =>
+            c.active &&
+            c.integrationConfigurationId ===
+              selectedMaintenanceContext?.integrationConfigurationId &&
+            c.productCatalogId !== selectedMaintenanceContext?.productCatalogId,
+        )
+        .map((c) => c.productCatalogId),
+    );
+    const candidates = mappingDashboard.products.filter(
+      (p) =>
+        p.active &&
+        p.organizationId === org &&
+        p.productCatalogId &&
+        activeCatalogIds.has(p.productCatalogId) &&
+        byProduct.has(p.productId),
+    );
+    for (const m of catalogMappings) {
+      if (!m.active || !m.productId) continue;
+      const shared =
+        new Set((byProduct.get(m.productId) || []).map((l) => l.storeId)).size >
+        1;
+      const matches = candidates
+        .filter((p) => p.productId !== m.productId)
+        .map((product) => {
+          const links = byProduct.get(product.productId) || [];
+          const e = classifyProductMatch(
+            {
+              name:
+                m.snapshot?.productName ||
+                dashboardProducts.get(m.productId!)?.productName ||
+                "",
+              sku: m.snapshot?.externalSku || m.externalSku,
+              categories: (m.snapshot?.externalCategories || []).map(
+                (c) => c.categoryName || "",
+              ),
+              hasVariant: !!m.externalVariantId,
+              active: m.snapshot?.active !== false,
+            },
+            {
+              names: [
+                product.productName,
+                ...links.map((l) => l.snapshot?.productName || ""),
+              ],
+              skus: [
+                product.sku || "",
+                ...links.map(
+                  (l) => l.snapshot?.externalSku || l.externalSku || "",
+                ),
+              ],
+              categories: [
+                product.categoryName || "",
+                ...links.flatMap((l) =>
+                  (l.snapshot?.externalCategories || []).map(
+                    (c) => c.categoryName || "",
+                  ),
+                ),
+              ],
+              hasVariant: links.some((l) => !!l.externalVariantId),
+              alreadyLinkedInSourceStore: links.some(
+                (l) => l.storeId === m.storeId,
+              ),
+            },
+          );
+          return { product, e };
+        })
+        .filter((x) => x.e.relevant);
+      result.set(m.mappingId, {
+        shared,
+        matches: matches.map((x) => x.product),
+        suggested:
+          matches.length === 1 && matches[0].e.reliable
+            ? matches[0].product
+            : null,
+      });
+    }
+    return result;
+  }, [
+    dashboardReady,
+    mappingDashboard,
+    catalogs,
+    selectedMaintenanceContext?.integrationConfigurationId,
+    selectedMaintenanceContext?.productCatalogId,
+    org,
+    catalogMappings,
+    dashboardProducts,
+  ]);
   const filteredCatalogMappings = useMemo(() => {
     const term = mappingSearch.trim().toLocaleLowerCase();
     return catalogMappings
       .filter((mapping) => {
         const product = mapping.productId
-          ? productNameById.get(mapping.productId)
+          ? dashboardProducts.get(mapping.productId)
           : undefined;
+        const evidence = dashboardEvidence.get(mapping.mappingId);
+        if (
+          mappingFilter !== "ALL" &&
+          (!evidence ||
+            (mappingFilter === "SHARED" && !evidence.shared) ||
+            (mappingFilter === "POTENTIAL" && !evidence.matches.length) ||
+            (mappingFilter === "STORE" && evidence.shared))
+        )
+          return false;
         return (
           !term ||
           [
@@ -1109,6 +1263,9 @@ export default function OrgAdminProducts() {
   }, [
     catalogMappings,
     mappingSearch,
+    mappingFilter,
+    dashboardProducts,
+    dashboardEvidence,
     productNameById,
     catalogs,
     selectedMaintenanceContext,
@@ -1117,11 +1274,9 @@ export default function OrgAdminProducts() {
     () =>
       posPreview?.rows.filter(
         (r) =>
-          (r.action === "MATCHED" || r.action === "NEW") &&
+          r.action === "MATCHED" &&
           r.eligibleForApply &&
-          (r.action === "NEW"
-            ? !r.canonicalProductId
-            : Boolean(r.canonicalProductId)) &&
+          Boolean(r.canonicalProductId) &&
           !r.mappingId,
       ) ?? [],
     [posPreview],
@@ -1225,7 +1380,10 @@ export default function OrgAdminProducts() {
   // Cross-store matching is allowed only for products with a mapping to an
   // assigned ACTIVE integration/catalog, or an active standalone manual catalog.
   // Historical canonical ownership alone does not determine availability.
-  const loadOperationalCandidateIds = async (items: OrganizationProduct[]) => {
+  const loadOperationalCandidateIds = async (
+    items: OrganizationProduct[],
+    mappingRows = mappings,
+  ) => {
     const activeIds = new Set(
       integrations
         .filter(
@@ -1244,13 +1402,14 @@ export default function OrgAdminProducts() {
         "Unable to verify all Store catalog sources. Refresh before selecting existing products.",
       );
     const operationalIds = new Set<string>();
+    const operationalMappingIds = new Set<string>();
     const operationalStoreIds = new Map<string, Set<string>>();
     for (const { storeId, result } of sources) {
       if (!result.success) continue;
       const source = result.data.source;
       if (!source || !activeIds.has(source.integrationConfigurationId))
         continue;
-      for (const m of mappings) {
+      for (const m of mappingRows) {
         if (
           m.active &&
           m.productId &&
@@ -1259,6 +1418,7 @@ export default function OrgAdminProducts() {
           mappingExternalCatalogId(m) === source.catalogId
         ) {
           operationalIds.add(m.productId);
+          operationalMappingIds.add(m.mappingId);
           const productStores =
             operationalStoreIds.get(m.productId) ?? new Set<string>();
           productStores.add(storeId);
@@ -1275,7 +1435,203 @@ export default function OrgAdminProducts() {
       if (item.productCatalogId && manualIds.has(item.productCatalogId))
         operationalIds.add(item.productId);
     }
-    return { operationalIds, operationalStoreIds };
+    return { operationalIds, operationalStoreIds, operationalMappingIds };
+  };
+  const closeProductDetails = () => {
+    detailRequest.current += 1;
+    setDetailProduct(null);
+    setDetailMappingId(undefined);
+    setDetailData(null);
+  };
+  const openProductDetails = async (
+    item: OrganizationProduct,
+    mappingId?: string,
+  ) => {
+    const request = ++detailRequest.current;
+    setDetailProduct(item);
+    setDetailMappingId(mappingId);
+    setDetailData(null);
+    try {
+      const [items, links] = await Promise.all([
+        organizationProductApi.products(org),
+        organizationProductApi.mappings(org),
+      ]);
+      if (!items.success || !links.success)
+        throw new Error("Could not load complete product details.");
+      const product = items.data.find((p) => p.productId === item.productId);
+      const productLinks = links.data.filter(
+        (m) => m.productId === item.productId && m.active,
+      );
+      let verified = false;
+      let verifiedLinks = productLinks;
+      try {
+        const { operationalMappingIds } = await loadOperationalCandidateIds(
+          items.data,
+          links.data,
+        );
+        verifiedLinks = productLinks.filter((m) =>
+          operationalMappingIds.has(m.mappingId),
+        );
+        verified = true;
+      } catch {
+        /* Do not claim store availability without verified sources. */
+      }
+      if (detailRequest.current === request)
+        setDetailData({
+          product,
+          links: verifiedLinks,
+          verified,
+          error: product
+            ? undefined
+            : "Canonical product information unavailable.",
+        });
+    } catch (e) {
+      if (detailRequest.current === request)
+        setDetailData({
+          links: [],
+          verified: false,
+          error:
+            e instanceof Error ? e.message : "Unable to load product details.",
+        });
+    }
+  };
+  useEffect(() => {
+    if (
+      activeSection !== "MAPPINGS" ||
+      !org ||
+      !selectedStoreId ||
+      !selectedMaintenanceContext?.key
+    )
+      return;
+    let cancelled = false;
+    const scopeKey = `${org}:${selectedStoreId}:${selectedMaintenanceContext.key}:${productsRefreshToken}`;
+    setMappingDashboard(null);
+    setMappingDashboardError(false);
+    setMappingFilter("ALL");
+    void (async () => {
+      try {
+        const [items, links] = await Promise.all([
+          organizationProductApi.products(org),
+          organizationProductApi.mappings(org),
+        ]);
+        if (!items.success || !links.success)
+          throw new Error("Unable to load product links");
+        const { operationalMappingIds } = await loadOperationalCandidateIds(
+          items.data,
+          links.data,
+        );
+        if (!cancelled)
+          setMappingDashboard({
+            scopeKey,
+            products: items.data,
+            links: links.data.filter(
+              (l) =>
+                operationalMappingIds.has(l.mappingId) &&
+                l.snapshot?.active !== false,
+            ),
+          });
+      } catch {
+        if (!cancelled) setMappingDashboardError(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeSection,
+    org,
+    selectedStoreId,
+    selectedMaintenanceContext?.key,
+    productsRefreshToken,
+    stores,
+    integrations,
+    catalogs,
+  ]);
+  const relinkSourceCatalogId = selectedMaintenanceContext?.productCatalogId;
+  const relinkEligibleCatalogIds = catalogs
+    .filter(
+      (c) =>
+        c.active &&
+        c.integrationConfigurationId ===
+          selectedMaintenanceContext?.integrationConfigurationId &&
+        c.productCatalogId !== relinkSourceCatalogId,
+    )
+    .map((c) => c.productCatalogId);
+  const canCrossCatalogRelink =
+    !!relinkSourceCatalogId && relinkEligibleCatalogIds.length > 0;
+  const openBulkRelink = async (focusMappingId?: string) => {
+    if (
+      bulkRelinkInFlight.current ||
+      !relinkSourceCatalogId ||
+      !canCrossCatalogRelink ||
+      !selectedMaintenanceContext?.canSynchronize ||
+      !selectedMaintenanceContext.integrationConfigurationId ||
+      !selectedMaintenanceContext.externalCatalogId ||
+      !selectedStoreId
+    )
+      return;
+    bulkRelinkInFlight.current = true;
+    const requestedContext = maintenanceContextKey.current;
+    const scope = {
+      organizationId: org,
+      storeId: selectedStoreId,
+      integrationConfigurationId:
+        selectedMaintenanceContext.integrationConfigurationId,
+      externalCatalogId: selectedMaintenanceContext.externalCatalogId,
+    };
+    setBulkRelinkLoading(true);
+    setError(undefined);
+    try {
+      const [response, mappingResponse] = await Promise.all([
+        organizationProductApi.products(org),
+        organizationProductApi.mappings(org),
+      ]);
+      if (!response.success)
+        throw new Error(response.error?.message || "Unable to load products.");
+      if (!mappingResponse.success)
+        throw new Error(
+          mappingResponse.error?.message || "Unable to load product links.",
+        );
+      const { operationalIds, operationalStoreIds, operationalMappingIds } =
+        await loadOperationalCandidateIds(response.data, mappingResponse.data);
+      if (maintenanceContextKey.current !== requestedContext)
+        throw new Error("Store selection changed. Open bulk relinking again.");
+      const activeCatalogIds = new Set(
+        catalogs
+          .filter(
+            (c) =>
+              c.active &&
+              c.integrationConfigurationId === scope.integrationConfigurationId,
+          )
+          .map((c) => c.productCatalogId),
+      );
+      setBulkRelinkContext({
+        scope,
+        focusMappingId,
+        sourceCatalogId: relinkSourceCatalogId,
+        eligibleCatalogIds: relinkEligibleCatalogIds,
+        products: response.data.filter(
+          (p) => p.productCatalogId && activeCatalogIds.has(p.productCatalogId),
+        ),
+        sourceMappings: mappingResponse.data.filter(
+          (m) =>
+            m.storeId === scope.storeId &&
+            m.integrationConfigurationId === scope.integrationConfigurationId &&
+            mappingExternalCatalogId(m) === scope.externalCatalogId,
+        ),
+        allMappings: mappingResponse.data,
+        operationalIds,
+        operationalStoreIds,
+        operationalMappingIds,
+      });
+    } catch (e) {
+      setError(
+        e instanceof Error ? e.message : "Unable to load product links.",
+      );
+    } finally {
+      setBulkRelinkLoading(false);
+      bulkRelinkInFlight.current = false;
+    }
   };
   const openPreviewResolution = async (row: CommerceCatalogSyncPreviewRow) => {
     if (row.action !== "NEW" && row.action !== "CONFLICT") return;
@@ -1426,43 +1782,92 @@ export default function OrgAdminProducts() {
     [posPreview],
   );
   const bulkMatchSuggestions = useMemo(() => {
-    const normalize = (value?: string | null) =>
-      (value ?? "").trim().toLocaleLowerCase().replace(/\s+/g, " ");
-    return newPreviewRows.map((row) => {
-      const name = normalize(row.productName);
-      const sku = normalize(row.externalSku);
-      const candidates = bulkCandidates.filter((candidate) => {
-        if (
-          !candidate.active ||
-          candidate.organizationId !== org ||
-          !bulkOperationalProductIds.has(candidate.productId)
+    const byProduct = new Map<string, OrganizationCommerceProductMapping[]>();
+    for (const link of bulkEvidenceMappings)
+      if (link.productId) {
+        const ls = byProduct.get(link.productId) || [];
+        ls.push(link);
+        byProduct.set(link.productId, ls);
+      }
+    const rows = newPreviewRows.map((row) => {
+      const matches = bulkCandidates
+        .filter(
+          (candidate) =>
+            candidate.active &&
+            candidate.organizationId === org &&
+            bulkOperationalProductIds.has(candidate.productId),
         )
-          return false;
-        const sameName =
-          Boolean(name) && normalize(candidate.productName) === name;
-        const sameSku =
-          Boolean(sku) &&
-          mappings.some(
-            (link) =>
-              link.active &&
-              link.productId === candidate.productId &&
-              normalize(link.snapshot?.externalSku ?? link.externalSku) === sku,
+        .map((product) => {
+          const links = byProduct.get(product.productId) || [];
+          const evidence = classifyProductMatch(
+            {
+              name: row.productName,
+              sku: row.externalSku,
+              categories: (row.externalCategories || []).map(
+                (c) => c.categoryName || "",
+              ),
+              hasVariant: !!row.externalVariantId,
+              active: row.active,
+            },
+            {
+              names: [
+                product.productName,
+                ...links.map((l) => l.snapshot?.productName || ""),
+              ],
+              skus: [
+                product.sku || "",
+                ...links.map(
+                  (l) => l.snapshot?.externalSku || l.externalSku || "",
+                ),
+              ],
+              categories: [
+                product.categoryName || "",
+                ...links.flatMap((l) =>
+                  (l.snapshot?.externalCategories || []).map(
+                    (c) => c.categoryName || "",
+                  ),
+                ),
+              ],
+              hasVariant: links.some((l) => !!l.externalVariantId),
+              alreadyLinkedInSourceStore: links.some(
+                (l) => l.storeId === selectedSyncStoreId,
+              ),
+            },
           );
-        return sameName || sameSku;
-      });
-      // A non-unique suggestion remains ambiguous and unselected.
+          return { product, evidence };
+        })
+        .filter((x) => x.evidence.relevant);
       return {
         row,
-        candidates,
-        suggested: candidates.length === 1 ? candidates[0] : null,
+        candidates: matches.map((x) => x.product),
+        suggested:
+          matches.length === 1 && matches[0].evidence.reliable
+            ? matches[0].product
+            : null,
       };
     });
+    const counts = new Map<string, number>();
+    rows.forEach((r) => {
+      if (r.suggested)
+        counts.set(
+          r.suggested.productId,
+          (counts.get(r.suggested.productId) || 0) + 1,
+        );
+    });
+    return rows.map((r) => ({
+      ...r,
+      suggested:
+        r.suggested && counts.get(r.suggested.productId) === 1
+          ? r.suggested
+          : null,
+    }));
   }, [
     newPreviewRows,
     bulkCandidates,
-    mappings,
+    bulkEvidenceMappings,
     org,
     bulkOperationalProductIds,
+    selectedSyncStoreId,
   ]);
   // Compact summary uses only mappings to assigned active Store catalog sources.
   const bulkSuggestionStoreSummary = (candidates: OrganizationProduct[]) => {
@@ -1482,7 +1887,7 @@ export default function OrgAdminProducts() {
   // W230-D: candidate categories belong to the external Store snapshot, not
   // necessarily the canonical Product (whose POS-managed category may be NULL).
   const candidateExternalLinks = (productId: string) =>
-    mappings.filter(
+    bulkEvidenceMappings.filter(
       (mapping) => mapping.active && mapping.productId === productId,
     );
   const candidateCategoryLabel = (
@@ -1502,38 +1907,6 @@ export default function OrgAdminProducts() {
   const candidateStoreLabel = (mapping: OrganizationCommerceProductMapping) =>
     stores.find((store) => store.id === mapping.storeId)?.name ||
     (mapping.storeId ? "Store name unavailable" : "Organization-wide link");
-  const categoryComparisonLabel = (
-    importing: CommerceCatalogSyncPreviewRow,
-    mapping: OrganizationCommerceProductMapping,
-  ) => {
-    const normalize = (value?: string | null) =>
-      (value ?? "").trim().toLocaleLowerCase().replace(/\s+/g, " ");
-    const incoming = new Set(
-      (importing.externalCategories ?? [])
-        .map((category) => normalize(category.categoryName))
-        .filter(Boolean),
-    );
-    const existing = new Set(
-      (mapping.snapshot?.externalCategories ?? [])
-        .map((category) => normalize(category.categoryName))
-        .filter(Boolean),
-    );
-    if (
-      !importing.categoryMetadataAvailable ||
-      !mapping.snapshot?.categoryMetadataAvailable
-    )
-      return "Category comparison unavailable";
-    if (!incoming.size || !existing.size)
-      return "Category comparison inconclusive";
-    if (
-      incoming.size === existing.size &&
-      [...incoming].every((name) => existing.has(name))
-    )
-      return "Exact category match";
-    return [...incoming].some((name) => existing.has(name))
-      ? "Partial category match — review carefully"
-      : "Different category — review carefully";
-  };
   const bulkSelectedEntries = useMemo(
     () =>
       bulkMatchSuggestions.flatMap(({ row }) => {
@@ -1569,31 +1942,33 @@ export default function OrgAdminProducts() {
       ].sort(),
     [newPreviewRows],
   );
-  const bulkVisibleRows = bulkMatchSuggestions.filter(({ row, candidates }) => {
-    const selected =
-      Boolean(bulkSelections[row.rowId]) || bulkCreateIds.includes(row.rowId);
-    const term = bulkSearch.trim().toLocaleLowerCase();
-    return (
-      (!term ||
-        [
-          row.productName,
-          row.externalSku,
-          row.externalProductId,
-          row.externalVariantId,
-          previewCategoryLabel(row),
-        ].some((v) => v?.toLocaleLowerCase().includes(term))) &&
-      (!bulkCategory ||
-        (row.externalCategories ?? []).some(
-          (c) =>
-            (c.categoryName?.trim() || "Unnamed category") === bulkCategory,
-        )) &&
-      (bulkFilter === "ALL" ||
-        (bulkFilter === "SELECTED" && selected) ||
-        (bulkFilter === "UNIQUE" && candidates.length === 1) ||
-        (bulkFilter === "MULTIPLE" && candidates.length > 1) ||
-        (bulkFilter === "NONE" && candidates.length === 0))
-    );
-  });
+  const bulkVisibleRows = bulkMatchSuggestions.filter(
+    ({ row, candidates, suggested }) => {
+      const selected =
+        Boolean(bulkSelections[row.rowId]) || bulkCreateIds.includes(row.rowId);
+      const term = bulkSearch.trim().toLocaleLowerCase();
+      return (
+        (!term ||
+          [
+            row.productName,
+            row.externalSku,
+            row.externalProductId,
+            row.externalVariantId,
+            previewCategoryLabel(row),
+          ].some((v) => v?.toLocaleLowerCase().includes(term))) &&
+        (!bulkCategory ||
+          (row.externalCategories ?? []).some(
+            (c) =>
+              (c.categoryName?.trim() || "Unnamed category") === bulkCategory,
+          )) &&
+        (bulkFilter === "ALL" ||
+          (bulkFilter === "SELECTED" && selected) ||
+          (bulkFilter === "UNIQUE" && !!suggested) ||
+          (bulkFilter === "MULTIPLE" && candidates.length > 0 && !suggested) ||
+          (bulkFilter === "NONE" && candidates.length === 0))
+      );
+    },
+  );
   const bulkNewIds = bulkCreateIds.filter(
     (id) =>
       newPreviewRows.some(
@@ -1614,7 +1989,6 @@ export default function OrgAdminProducts() {
     (id) => !bulkVisibleRowIds.has(id),
   );
   const bulkHiddenSelectedCount = bulkHiddenSelectedIds.length;
-  const bulkVisibleSelectedCount = bulkCount - bulkHiddenSelectedCount;
   const showAllBulkSelected = () => {
     if (bulkSaving || bulkRetryLocked || bulkInFlight.current) return;
     setBulkSearch("");
@@ -1663,23 +2037,28 @@ export default function OrgAdminProducts() {
       return next;
     });
   };
-  const openBulkMatching = async () => {
+  const openBulkMatching = async (focusRowId?: string) => {
     if (!posPreview || previewExpired || bulkBatch.current) return;
     setBulkSearch("");
     setBulkFilter("ALL");
     setBulkCategory("");
     setBulkCreateIds([]);
     setBulkTargetSearch({});
-    setBulkOpenTarget("");
+    setBulkOpenTarget(focusRowId || "");
     setBulkRetryLocked(false);
     setBulkError(undefined);
     setBulkSelections({});
     setBulkReviewConfirmed(false);
     setBulkCandidates([]);
+    setBulkEvidenceMappings([]);
     setBulkIncludeLegacy(false);
     setBulkCandidatesReady(false);
     setBulkOperationalProductIds(new Set());
     setBulkOperationalStoreIds(new Map());
+    setSyncReview(false);
+    setSyncExpandedRow("");
+    setSyncAdvanced(false);
+    setSyncHelp(false);
     setShowBulkMatching(true);
     setBulkCandidatesLoading(true);
     try {
@@ -1689,8 +2068,18 @@ export default function OrgAdminProducts() {
           response.error?.message || "Unable to find Memgine Products.",
         );
       } else {
-        const { operationalIds, operationalStoreIds } =
-          await loadOperationalCandidateIds(response.data);
+        const freshMappings = await organizationProductApi.mappings(org);
+        if (!freshMappings.success)
+          throw new Error("Unable to verify product links.");
+        const { operationalIds, operationalStoreIds, operationalMappingIds } =
+          await loadOperationalCandidateIds(response.data, freshMappings.data);
+        setBulkEvidenceMappings(
+          freshMappings.data.filter(
+            (m) =>
+              operationalMappingIds.has(m.mappingId) &&
+              m.snapshot?.active !== false,
+          ),
+        );
         setBulkOperationalProductIds(operationalIds);
         setBulkOperationalStoreIds(operationalStoreIds);
         setBulkCandidates(response.data);
@@ -1755,17 +2144,19 @@ export default function OrgAdminProducts() {
           org,
           previewId: posPreview.previewId,
           rowIds,
+          createRowIds: [...bulkNewIds],
           key: `selective-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`,
         };
         setBulkRetryLocked(true);
       }
       const batch = bulkBatch.current;
       if (!batch) return;
-      const result = await organizationProductApi.partialApplyPosCatalogSync(
-        batch.org,
-        batch.previewId,
-        { approved: true, idempotencyKey: batch.key, rowIds: batch.rowIds },
-      );
+      const result = await reviewedCatalogApply(batch.org, batch.previewId, {
+        approved: true,
+        idempotencyKey: batch.key,
+        rowIds: batch.rowIds,
+        createRowIds: batch.createRowIds,
+      });
       if (!result.success) {
         setBulkError(
           result.error?.message ||
@@ -2042,6 +2433,18 @@ export default function OrgAdminProducts() {
   };
   const applyPosPreview = async () => {
     if (!posPreview || blockingPreviewRows.length > 0) return;
+    if (
+      !applyUncertain &&
+      posPreview.rows.some(
+        (r) => r.action === "NEW" && r.eligibleForApply && r.active,
+      )
+    ) {
+      setShowApplyConfirmation(false);
+      setError(
+        "Review new products before synchronizing. Choose Link existing or Create new for each selected product.",
+      );
+      return;
+    }
     if (!applyIdempotencyKey.current) {
       applyIdempotencyKey.current = `catalog-sync-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     }
@@ -2212,125 +2615,6 @@ export default function OrgAdminProducts() {
     setSuccessMessage("Mapping fixed.");
     await load();
   };
-  const openManualRelink = (mapping: OrganizationCommerceProductMapping) => {
-    setRelinkMapping(mapping);
-    setShowRelinkTechnicalDetails(false);
-    setRelinkTargetId("");
-    setRelinkSearch("");
-    setRelinkCandidates([]);
-    setRelinkCandidatesError(undefined);
-    setRelinkReason("");
-    setRelinkPreview(null);
-    setRelinkError(undefined);
-  };
-  const previewManualRelink = async () => {
-    if (!relinkMapping || !relinkTargetId) return;
-    setRelinkBusy(true);
-    setRelinkPreview(null);
-    setRelinkError(undefined);
-    try {
-      const result = await commerceManualRelinkApi.preview(
-        org,
-        relinkMapping.mappingId,
-        relinkTargetId,
-      );
-      if (!result.success) {
-        setRelinkError(
-          result.error?.message ?? "Cannot preview this mapping change.",
-        );
-      } else {
-        setRelinkPreview(result.data);
-      }
-    } catch {
-      setRelinkError("Unable to load a verified mapping preview.");
-    } finally {
-      setRelinkBusy(false);
-    }
-  };
-  const confirmManualRelink = async () => {
-    if (!relinkMapping || !relinkPreview || relinkBusy || !relinkReason.trim())
-      return;
-    if (
-      relinkPreview.mappingId !== relinkMapping.mappingId ||
-      relinkPreview.targetProductId !== relinkTargetId ||
-      relinkPreview.alreadyLinked
-    )
-      return;
-    setRelinkBusy(true);
-    setRelinkError(undefined);
-    try {
-      const result = await commerceManualRelinkApi.confirm(
-        org,
-        relinkMapping.mappingId,
-        {
-          targetProductId: relinkPreview.targetProductId,
-          expectedMappingVersionNo: relinkPreview.expectedMappingVersionNo,
-          expectedTargetProductVersionNo: relinkPreview.targetProductVersionNo,
-          reason: relinkReason.trim(),
-        },
-      );
-      if (!result.success) {
-        setRelinkError(
-          result.error?.message ??
-            "Mapping change rejected. Generate a fresh preview.",
-        );
-        setRelinkPreview(null);
-      } else {
-        setRelinkMapping(null);
-        setRelinkPreview(null);
-        setPosPreview(null);
-        setSuccessMessage(
-          "Product mapping linked. Generate a fresh catalog sync preview before applying another sync.",
-        );
-        await load();
-      }
-    } catch {
-      setRelinkError(
-        "Unable to confirm mapping change. Refresh mappings before retrying.",
-      );
-      setRelinkPreview(null);
-    } finally {
-      setRelinkBusy(false);
-    }
-  };
-  // All authorization, Store integration scoping and exclusion of the current
-  // canonical Product take place in PostgreSQL. Never fall back to local products.
-  useEffect(() => {
-    if (!relinkMapping || !org) {
-      setRelinkCandidates([]);
-      setRelinkCandidatesLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setRelinkCandidatesLoading(true);
-    setRelinkCandidatesError(undefined);
-    // No automatic retry or local fallback on errors.
-    void commerceManualRelinkApi
-      .candidates(org, relinkMapping.mappingId, relinkSearch)
-      .then((result) => {
-        if (cancelled) return;
-        if (result.success) setRelinkCandidates(result.data);
-        else {
-          setRelinkCandidates([]);
-          setRelinkCandidatesError(
-            result.error?.message ?? "Cannot load eligible Products.",
-          );
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setRelinkCandidates([]);
-          setRelinkCandidatesError("Cannot load eligible Products.");
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setRelinkCandidatesLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [org, relinkMapping?.mappingId, relinkSearch]);
-
   const saveCatalog = async () => {
     if (!catalog.catalogName?.trim()) {
       setError("Catalog Name is required.");
@@ -2651,232 +2935,292 @@ export default function OrgAdminProducts() {
         gap: theme.spacing.lg,
       }}
     >
-      <View style={{ gap: theme.spacing.xs }}>
-        <Text variant="h1">Products & Catalogs</Text>
-        <Text color="textMuted">
-          View and maintain configured catalogs by Store. Changing this
-          maintenance context never changes the operational Product Catalog
-          selection in Integrations.
-        </Text>
-      </View>
-      {error ? <Text color="danger">{error}</Text> : null}
-      {successMessage ? <Text color="success">{successMessage}</Text> : null}
-      <View
-        style={{
-          gap: theme.spacing.sm,
-          padding: theme.spacing.md,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          borderRadius: theme.radius.lg,
-        }}
-      >
-        <View
-          style={{
-            flexDirection: "row",
-            flexWrap: "wrap",
-            gap: theme.spacing.md,
-          }}
-        >
-          <View style={{ flexGrow: 1, minWidth: 220 }}>
-            <ReferenceSelect
-              label="Memgine Store"
-              value={selectedStoreId}
-              items={stores}
-              getItemId={(store) => store.id}
-              renderItemLabel={(store) => store.name}
-              onChange={selectStore}
-              placeholder="Select a Memgine Store"
-            />
-          </View>
-          <View style={{ flexGrow: 1, minWidth: 260 }}>
-            <ReferenceSelect
-              label="Catalog Configuration"
-              value={selectedMaintenanceContextKey}
-              items={maintenanceContexts}
-              getItemId={(context) => context.key}
-              renderItemLabel={(context) =>
-                `${context.integrationName ?? context.catalogName ?? "Catalog configuration"} — ${context.externalCatalogName ?? context.catalogName ?? "Catalog unavailable"}`
+      {detailProduct ? (
+        (() => {
+          const canonical = detailData?.product ?? detailProduct;
+          const scopedLinks = activeStoreScopeMappings(detailProduct);
+          const focused = detailMappingId
+            ? scopedLinks.find((m) => m.mappingId === detailMappingId)
+            : scopedLinks.length === 1
+              ? scopedLinks[0]
+              : undefined;
+          const snapshot = focused?.snapshot;
+          const health = mappingHealth(detailProduct);
+          const canEdit =
+            !hasConfiguredCatalogContext &&
+            health.label !== "Linked to Business System" &&
+            health.label !== "Needs attention";
+          return (
+            <ProductDetailsDashboard
+              product={canonical}
+              snapshot={snapshot}
+              category={productCategoryLabel(detailProduct)}
+              catalog={
+                canonical.catalogName ||
+                catalogs.find(
+                  (c) => c.productCatalogId === canonical.productCatalogId,
+                )?.catalogName ||
+                "Catalog unavailable"
               }
-              onChange={selectMaintenanceContext}
-              placeholder={
-                maintenanceLoading
-                  ? "Loading configured catalogs…"
-                  : "Select a catalog configuration"
+              links={detailData?.links ?? []}
+              verified={detailData?.verified ?? false}
+              loading={!detailData}
+              error={detailData?.error}
+              storeName={(id) =>
+                stores.find((s) => s.id === id)?.name ||
+                "Store name unavailable"
               }
-              disabled={!selectedStoreId || maintenanceLoading}
+              catalogName={externalCatalogLabel}
+              imageUri={resolveAssetUrl(
+                productImages[canonical.productId]?.imageUrl,
+              )}
+              onBack={closeProductDetails}
+              onRetry={() =>
+                void openProductDetails(detailProduct, detailMappingId)
+              }
+              onImage={() => void openProductImage(canonical)}
+              imageBusy={productImageBusy}
+              onRelink={
+                focused &&
+                canCrossCatalogRelink &&
+                selectedMaintenanceContext?.canSynchronize &&
+                focused.active
+                  ? () => void openBulkRelink(focused.mappingId)
+                  : undefined
+              }
+              relinkBusy={bulkRelinkLoading}
+              relinkError={error}
+              onEdit={
+                canEdit
+                  ? () => {
+                      setEditing(canonical);
+                      setProduct({
+                        ...canonical,
+                        basePriceMinor: String(canonical.basePriceMinor ?? ""),
+                        externalProductId:
+                          canonical.externalProductIds?.split(", ")[0] ?? "",
+                      });
+                      setShowProduct(true);
+                    }
+                  : undefined
+              }
+              onResolve={
+                canFixOrganizationScopeMapping(detailProduct)
+                  ? () => openMappingFix(detailProduct)
+                  : undefined
+              }
+              mappingStatus={health.label}
             />
-          </View>
-        </View>
-        {manualCatalogs.length ? (
+          );
+        })()
+      ) : (
+        <>
           <View style={{ gap: theme.spacing.xs }}>
-            <ReferenceSelect
-              label="Manual Catalog (organization-wide)"
-              value={selectedManualCatalogId}
-              items={manualCatalogs}
-              getItemId={(catalog) => catalog.productCatalogId}
-              renderItemLabel={(catalog) => catalog.catalogName}
-              onChange={selectManualCatalog}
-              placeholder="Select a manual catalog"
-              allowClear
-            />
+            <Text variant="h1">Products & Catalogs</Text>
             <Text color="textMuted">
-              Manual catalogs are maintained independently and are not attached
-              to this Store or a Poynt catalog.
+              View and maintain configured catalogs by Store. Changing this
+              maintenance context never changes the operational Product Catalog
+              selection in Integrations.
             </Text>
           </View>
-        ) : null}
-        {maintenanceError ? (
-          <Text color="danger">{maintenanceError}</Text>
-        ) : null}
-        {selectedMaintenanceContext ? (
-          <View style={{ gap: theme.spacing.xs }}>
-            <Text variant="bodyStrong">
-              {selectedMaintenanceContext.catalogName ??
-                selectedMaintenanceContext.externalCatalogName ??
-                "Unlinked catalog configuration"}
-            </Text>
-            <Text color="textMuted">
-              {selectedMaintenanceContext.provider ?? "Provider"} ·{" "}
-              {selectedMaintenanceContext.integrationName ?? "No integration"}
-            </Text>
-            <Text color="textMuted">
-              Poynt Catalog:{" "}
-              {selectedMaintenanceContext.externalCatalogName?.trim() ||
-                selectedMaintenanceContext.catalogName ||
-                "Not available"}
-            </Text>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                showCatalogTechnicalDetails
-                  ? "Hide Store and catalog technical details"
-                  : "Show Store and catalog technical details"
-              }
-              onPress={() => setShowCatalogTechnicalDetails((value) => !value)}
+          {error ? <Text color="danger">{error}</Text> : null}
+          {successMessage ? (
+            <Text color="success">{successMessage}</Text>
+          ) : null}
+          <View
+            style={{
+              gap: theme.spacing.sm,
+              padding: theme.spacing.md,
+              borderWidth: 1,
+              borderColor: theme.colors.border,
+              borderRadius: theme.radius.lg,
+            }}
+          >
+            <View
               style={{
-                alignSelf: "flex-start",
-                paddingVertical: theme.spacing.xs,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: theme.spacing.md,
               }}
             >
-              <Text color="textMuted">
-                {showCatalogTechnicalDetails
-                  ? "Hide technical details ▲"
-                  : "Technical details ▼"}
-              </Text>
-            </Pressable>
-            {showCatalogTechnicalDetails ? (
-              <View
-                style={{
-                  gap: theme.spacing.xs,
-                  padding: theme.spacing.sm,
-                  backgroundColor: theme.colors.surfaceAlt,
-                  borderRadius: theme.radius.sm,
-                }}
-              >
-                <Text color="textMuted">Store ID: {selectedStoreId}</Text>
+              <View style={{ flexGrow: 1, minWidth: 220 }}>
+                <ReferenceSelect
+                  label="Memgine Store"
+                  value={selectedStoreId}
+                  items={stores}
+                  getItemId={(store) => store.id}
+                  renderItemLabel={(store) => store.name}
+                  onChange={selectStore}
+                  placeholder="Select a Memgine Store"
+                />
+              </View>
+              <View style={{ flexGrow: 1, minWidth: 260 }}>
+                <ReferenceSelect
+                  label="Catalog Configuration"
+                  value={selectedMaintenanceContextKey}
+                  items={maintenanceContexts}
+                  getItemId={(context) => context.key}
+                  renderItemLabel={(context) =>
+                    `${context.integrationName ?? context.catalogName ?? "Catalog configuration"} — ${context.externalCatalogName ?? context.catalogName ?? "Catalog unavailable"}`
+                  }
+                  onChange={selectMaintenanceContext}
+                  placeholder={
+                    maintenanceLoading
+                      ? "Loading configured catalogs…"
+                      : "Select a catalog configuration"
+                  }
+                  disabled={!selectedStoreId || maintenanceLoading}
+                />
+              </View>
+            </View>
+            {manualCatalogs.length ? (
+              <View style={{ gap: theme.spacing.xs }}>
+                <ReferenceSelect
+                  label="Manual Catalog (organization-wide)"
+                  value={selectedManualCatalogId}
+                  items={manualCatalogs}
+                  getItemId={(catalog) => catalog.productCatalogId}
+                  renderItemLabel={(catalog) => catalog.catalogName}
+                  onChange={selectManualCatalog}
+                  placeholder="Select a manual catalog"
+                  allowClear
+                />
                 <Text color="textMuted">
-                  Store Code:{" "}
-                  {stores.find((item) => item.id === selectedStoreId)
-                    ?.storeCode ?? "—"}
-                </Text>
-                <Text color="textMuted">
-                  External Catalog ID:{" "}
-                  {selectedMaintenanceContext.externalCatalogId ??
-                    "Not configured"}
-                </Text>
-                <Text color="textMuted">
-                  Integration ID:{" "}
-                  {selectedMaintenanceContext.integrationConfigurationId ??
-                    "Not configured"}
-                </Text>
-                <Text color="textMuted">
-                  Memgine Catalog ID:{" "}
-                  {selectedMaintenanceContext.productCatalogId ??
-                    "Not configured"}
+                  Manual catalogs are maintained independently and are not
+                  attached to this Store or a Poynt catalog.
                 </Text>
               </View>
             ) : null}
-            {runtimeCatalogIntegrationId && runtimeExternalCatalogId ? (
-              runtimeCatalogIntegrationId ===
-                selectedMaintenanceContext.integrationConfigurationId &&
-              runtimeExternalCatalogId ===
-                selectedMaintenanceContext.externalCatalogId ? (
-                <View style={{ gap: theme.spacing.xs }}>
-                  <Text variant="bodyStrong">Selected for Store</Text>
+            {maintenanceError ? (
+              <Text color="danger">{maintenanceError}</Text>
+            ) : null}
+            {selectedMaintenanceContext ? (
+              <View style={{ gap: theme.spacing.xs }}>
+                <Text variant="bodyStrong">
+                  {selectedMaintenanceContext.catalogName ??
+                    selectedMaintenanceContext.externalCatalogName ??
+                    "Unlinked catalog configuration"}
+                </Text>
+                <Text color="textMuted">
+                  {selectedMaintenanceContext.provider ?? "Provider"} ·{" "}
+                  {selectedMaintenanceContext.integrationName ??
+                    "No integration"}
+                </Text>
+                <Text color="textMuted">
+                  Poynt Catalog:{" "}
+                  {selectedMaintenanceContext.externalCatalogName?.trim() ||
+                    selectedMaintenanceContext.catalogName ||
+                    "Not available"}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={
+                    showCatalogTechnicalDetails
+                      ? "Hide Store and catalog technical details"
+                      : "Show Store and catalog technical details"
+                  }
+                  onPress={() =>
+                    setShowCatalogTechnicalDetails((value) => !value)
+                  }
+                  style={{
+                    alignSelf: "flex-start",
+                    paddingVertical: theme.spacing.xs,
+                  }}
+                >
                   <Text color="textMuted">
-                    This catalog is selected for this Store in Integrations.
+                    {showCatalogTechnicalDetails
+                      ? "Hide technical details ▲"
+                      : "Technical details ▼"}
                   </Text>
-                </View>
-              ) : (
-                <View style={{ gap: theme.spacing.xs }}>
-                  <Text variant="bodyStrong">Not selected for Store</Text>
+                </Pressable>
+                {showCatalogTechnicalDetails ? (
+                  <View
+                    style={{
+                      gap: theme.spacing.xs,
+                      padding: theme.spacing.sm,
+                      backgroundColor: theme.colors.surfaceAlt,
+                      borderRadius: theme.radius.sm,
+                    }}
+                  >
+                    <Text color="textMuted">Store ID: {selectedStoreId}</Text>
+                    <Text color="textMuted">
+                      Store Code:{" "}
+                      {stores.find((item) => item.id === selectedStoreId)
+                        ?.storeCode ?? "—"}
+                    </Text>
+                    <Text color="textMuted">
+                      External Catalog ID:{" "}
+                      {selectedMaintenanceContext.externalCatalogId ??
+                        "Not configured"}
+                    </Text>
+                    <Text color="textMuted">
+                      Integration ID:{" "}
+                      {selectedMaintenanceContext.integrationConfigurationId ??
+                        "Not configured"}
+                    </Text>
+                    <Text color="textMuted">
+                      Memgine Catalog ID:{" "}
+                      {selectedMaintenanceContext.productCatalogId ??
+                        "Not configured"}
+                    </Text>
+                  </View>
+                ) : null}
+                {runtimeCatalogIntegrationId && runtimeExternalCatalogId ? (
+                  runtimeCatalogIntegrationId ===
+                    selectedMaintenanceContext.integrationConfigurationId &&
+                  runtimeExternalCatalogId ===
+                    selectedMaintenanceContext.externalCatalogId ? (
+                    <View style={{ gap: theme.spacing.xs }}>
+                      <Text variant="bodyStrong">Selected for Store</Text>
+                      <Text color="textMuted">
+                        This catalog is selected for this Store in Integrations.
+                      </Text>
+                    </View>
+                  ) : (
+                    <View style={{ gap: theme.spacing.xs }}>
+                      <Text variant="bodyStrong">Not selected for Store</Text>
+                      <Text color="textMuted">
+                        This Store has selected{" "}
+                        {runtimeCatalogName || "another catalog"} in
+                        Integrations. You can maintain this catalog here without
+                        changing that selection.
+                      </Text>
+                      <Text color="textMuted">
+                        To change the Store selection, go to Integrations →
+                        Store Capability Configuration.
+                      </Text>
+                    </View>
+                  )
+                ) : (
                   <Text color="textMuted">
-                    This Store has selected{" "}
-                    {runtimeCatalogName || "another catalog"} in Integrations.
-                    You can maintain this catalog here without changing that
-                    selection.
+                    No catalog selected for Store in Integrations.
                   </Text>
-                  <Text color="textMuted">
-                    To change the Store selection, go to Integrations → Store
-                    Capability Configuration.
+                )}
+                {selectedMaintenanceContext.reason ? (
+                  <Text
+                    color={
+                      selectedMaintenanceContext.available
+                        ? "textMuted"
+                        : "danger"
+                    }
+                  >
+                    {selectedMaintenanceContext.reason}
                   </Text>
-                </View>
-              )
-            ) : (
+                ) : null}
+              </View>
+            ) : selectedManualCatalogId ? (
               <Text color="textMuted">
-                No catalog selected for Store in Integrations.
+                Manual catalog selected. It is organization-scoped and does not
+                configure this Store’s POS catalog.
               </Text>
-            )}
-            {selectedMaintenanceContext.reason ? (
-              <Text
-                color={
-                  selectedMaintenanceContext.available ? "textMuted" : "danger"
-                }
-              >
-                {selectedMaintenanceContext.reason}
+            ) : selectedStoreId && !maintenanceLoading ? (
+              <Text color="textMuted">
+                {maintenanceContexts.length
+                  ? "Select a catalog configuration. An unambiguous context is selected automatically; otherwise no catalog is assumed."
+                  : "No product catalog configured for this Store. Configure one in Integrations → Manage Store Terminals."}
               </Text>
             ) : null}
           </View>
-        ) : selectedManualCatalogId ? (
-          <Text color="textMuted">
-            Manual catalog selected. It is organization-scoped and does not
-            configure this Store’s POS catalog.
-          </Text>
-        ) : selectedStoreId && !maintenanceLoading ? (
-          <Text color="textMuted">
-            {maintenanceContexts.length
-              ? "Select a catalog configuration. An unambiguous context is selected automatically; otherwise no catalog is assumed."
-              : "No product catalog configured for this Store. Configure one in Integrations → Manage Store Terminals."}
-          </Text>
-        ) : null}
-      </View>
-      <View
-        style={{
-          flexDirection: "row",
-          gap: theme.spacing.sm,
-          flexWrap: "wrap",
-        }}
-      >
-        {(["PRODUCTS", "MAPPINGS", "SYNCHRONIZATION"] as const).map(
-          (section) => (
-            <Button
-              key={section}
-              label={
-                section === "MAPPINGS"
-                  ? "External Product Links"
-                  : section === "SYNCHRONIZATION"
-                    ? "Synchronization"
-                    : "Products"
-              }
-              size="sm"
-              variant={activeSection === section ? "primary" : "outline"}
-              onPress={() => setActiveSection(section)}
-            />
-          ),
-        )}
-      </View>
-      {activeSection === "PRODUCTS" ? (
-        <>
           <View
             style={{
               flexDirection: "row",
@@ -2884,719 +3228,270 @@ export default function OrgAdminProducts() {
               flexWrap: "wrap",
             }}
           >
-            <Button
-              label="Add Product"
-              disabled={!catalogId || !hasProductMaintenanceContext}
-              onPress={() => {
-                setEditing(null);
-                setProduct(emptyProduct);
-                setShowProduct(true);
-              }}
-            />
-            <Button
-              label="Resync Catalog"
-              variant="outline"
-              disabled={
-                maintenanceLoading ||
-                previewLoading ||
-                applyingPreview ||
-                !selectedMaintenanceContext?.canSynchronize ||
-                !catalogId ||
-                Boolean(posPreview)
-              }
-              onPress={() => {
-                setActiveSection("SYNCHRONIZATION");
-                setError(undefined);
-                setSuccessMessage(undefined);
-                setSelectedSyncIntegrationId(
-                  selectedMaintenanceContext?.integrationConfigurationId ?? "",
-                );
-                setSelectedSyncStoreId(selectedStoreId || null);
-                setShowPosSync(true);
-              }}
-            />
-            <Button
-              label="Upload Excel"
-              variant="outline"
-              disabled={!catalogId || !hasProductMaintenanceContext}
-              onPress={() => setShowImport(true)}
-            />
-            {activeCatalog ? (
-              <Button
-                label="Edit Catalog"
-                size="sm"
-                variant="outline"
-                disabled={!hasProductMaintenanceContext}
-                onPress={() => openCatalog(activeCatalog)}
-              />
-            ) : null}
-            {canSetUpStoreCatalog ? (
-              <Button
-                label="Set Up Memgine Catalog"
-                size="sm"
-                variant="outline"
-                onPress={openStoreCatalogSetup}
-              />
-            ) : null}
-            <Button
-              label="Add Manual Catalog"
-              size="sm"
-              variant="outline"
-              onPress={() => openCatalog(undefined, true)}
-            />
-            <Button
-              label="Download Template"
-              variant="outline"
-              onPress={downloadImportTemplate}
-            />
-          </View>
-          <View style={{ gap: theme.spacing.sm }}>
-            <Text color="textMuted">
-              {!hasConfiguredCatalogContext && scopedProductsLoading
-                ? "Loading Products…"
-                : hasConfiguredCatalogContext
-                  ? `Showing ${catalogProducts.length} linked Memgine Products for the selected Store.`
-                  : `Showing ${catalogProducts.length} Products in the manual catalog.`}
-              Expand a Product to view its details and available actions.
-            </Text>
-            {productImagesError ? (
-              <View style={{ gap: theme.spacing.xs }}>
-                <Text color="danger">{productImagesError}</Text>
+            {(["PRODUCTS", "MAPPINGS", "SYNCHRONIZATION"] as const).map(
+              (section) => (
                 <Button
-                  label="Retry Loading Images"
+                  key={section}
+                  label={
+                    section === "MAPPINGS"
+                      ? "Product Mapping"
+                      : section === "SYNCHRONIZATION"
+                        ? "Synchronization"
+                        : "Products"
+                  }
+                  size="sm"
+                  variant={activeSection === section ? "primary" : "outline"}
+                  onPress={() => setActiveSection(section)}
+                />
+              ),
+            )}
+          </View>
+          {activeSection === "PRODUCTS" ? (
+            <>
+              <View
+                style={{
+                  flexDirection: "row",
+                  gap: theme.spacing.sm,
+                  flexWrap: "wrap",
+                }}
+              >
+                <Button
+                  label="Add Product"
+                  disabled={!catalogId || !hasProductMaintenanceContext}
+                  onPress={() => {
+                    setEditing(null);
+                    setProduct(emptyProduct);
+                    setShowProduct(true);
+                  }}
+                />
+                <Button
+                  label="Resync Catalog"
+                  variant="outline"
+                  disabled={
+                    maintenanceLoading ||
+                    previewLoading ||
+                    applyingPreview ||
+                    !selectedMaintenanceContext?.canSynchronize ||
+                    !catalogId ||
+                    Boolean(posPreview)
+                  }
+                  onPress={() => {
+                    setActiveSection("SYNCHRONIZATION");
+                    setError(undefined);
+                    setSuccessMessage(undefined);
+                    setSelectedSyncIntegrationId(
+                      selectedMaintenanceContext?.integrationConfigurationId ??
+                        "",
+                    );
+                    setSelectedSyncStoreId(selectedStoreId || null);
+                    setShowPosSync(true);
+                  }}
+                />
+                <Button
+                  label="Upload Excel"
+                  variant="outline"
+                  disabled={!catalogId || !hasProductMaintenanceContext}
+                  onPress={() => setShowImport(true)}
+                />
+                {activeCatalog ? (
+                  <Button
+                    label="Edit Catalog"
+                    size="sm"
+                    variant="outline"
+                    disabled={!hasProductMaintenanceContext}
+                    onPress={() => openCatalog(activeCatalog)}
+                  />
+                ) : null}
+                {canSetUpStoreCatalog ? (
+                  <Button
+                    label="Set Up Memgine Catalog"
+                    size="sm"
+                    variant="outline"
+                    onPress={openStoreCatalogSetup}
+                  />
+                ) : null}
+                <Button
+                  label="Add Manual Catalog"
                   size="sm"
                   variant="outline"
-                  onPress={() =>
-                    setProductsRefreshToken((current) => current + 1)
-                  }
+                  onPress={() => openCatalog(undefined, true)}
+                />
+                <Button
+                  label="Download Template"
+                  variant="outline"
+                  onPress={downloadImportTemplate}
                 />
               </View>
-            ) : null}
-            <View
-              style={{
-                flexDirection: "row",
-                paddingHorizontal: theme.spacing.sm,
-                paddingVertical: theme.spacing.xs,
-                borderBottomWidth: 1,
-                borderColor: theme.colors.border,
-                gap: theme.spacing.sm,
-              }}
-            >
-              <View style={{ width: 48 }} />
-              <Text variant="bodyStrong" style={{ flex: 3 }}>
-                Product
-              </Text>
-              <Text variant="bodyStrong" style={{ flex: 2 }}>
-                Category
-              </Text>
-              <Text variant="bodyStrong" style={{ flex: 2 }}>
-                Price
-              </Text>
-              <Text variant="bodyStrong" style={{ flex: 2 }}>
-                External Link Status
-              </Text>
-              <Text variant="bodyStrong" style={{ width: 24 }}>
-                {" "}
-              </Text>
-            </View>
-            {catalogProducts.length ? (
-              catalogProducts.map((p) => {
-                const health = mappingHealth(p);
-                const canFix = canFixOrganizationScopeMapping(p);
-                const expanded = expandedProductDetailsId === p.productId;
-                const productImageUri = resolveAssetUrl(
-                  productImages[p.productId]?.imageUrl,
-                );
-                return (
-                  <View
-                    key={p.productId}
-                    style={{
-                      borderWidth: 1,
-                      borderColor: theme.colors.border,
-                      borderRadius: theme.radius.sm,
-                      overflow: "hidden",
-                    }}
-                  >
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        paddingLeft: theme.spacing.sm,
-                      }}
-                    >
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`Manage image for ${p.productName}`}
-                        disabled={productImageBusy}
-                        onPress={() => void openProductImage(p)}
+              <View style={{ gap: theme.spacing.sm }}>
+                <Text color="textMuted">
+                  {!hasConfiguredCatalogContext && scopedProductsLoading
+                    ? "Loading Products…"
+                    : hasConfiguredCatalogContext
+                      ? `Showing ${catalogProducts.length} linked Memgine Products for the selected Store.`
+                      : `Showing ${catalogProducts.length} Products in the manual catalog.`}
+                  Select a product to view its details and available actions.
+                </Text>
+                {productImagesError ? (
+                  <View style={{ gap: theme.spacing.xs }}>
+                    <Text color="danger">{productImagesError}</Text>
+                    <Button
+                      label="Retry Loading Images"
+                      size="sm"
+                      variant="outline"
+                      onPress={() =>
+                        setProductsRefreshToken((current) => current + 1)
+                      }
+                    />
+                  </View>
+                ) : null}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    paddingHorizontal: theme.spacing.sm,
+                    paddingVertical: theme.spacing.xs,
+                    borderBottomWidth: 1,
+                    borderColor: theme.colors.border,
+                    gap: theme.spacing.sm,
+                  }}
+                >
+                  <View style={{ width: 48 }} />
+                  <Text variant="bodyStrong" style={{ flex: 3 }}>
+                    Product
+                  </Text>
+                  <Text variant="bodyStrong" style={{ flex: 2 }}>
+                    Category
+                  </Text>
+                  <Text variant="bodyStrong" style={{ flex: 2 }}>
+                    Price
+                  </Text>
+                  <Text variant="bodyStrong" style={{ width: 24 }}>
+                    {" "}
+                  </Text>
+                </View>
+                {catalogProducts.length ? (
+                  catalogProducts.map((p) => {
+                    const productImageUri = resolveAssetUrl(
+                      productImages[p.productId]?.imageUrl,
+                    );
+                    return (
+                      <View
+                        key={p.productId}
                         style={{
-                          width: 48,
-                          height: 48,
-                          borderRadius: theme.radius.sm,
                           borderWidth: 1,
                           borderColor: theme.colors.border,
-                          backgroundColor: theme.colors.surfaceAlt,
-                          alignItems: "center",
-                          justifyContent: "center",
+                          borderRadius: theme.radius.sm,
                           overflow: "hidden",
                         }}
                       >
-                        {productImageUri ? (
-                          <Image
-                            key={productImageUri}
-                            source={{ uri: productImageUri }}
-                            resizeMode="cover"
-                            style={{ width: "100%", height: "100%" }}
-                          />
-                        ) : (
-                          <>
-                            <Ionicons
-                              name="image-outline"
-                              size={22}
-                              color={theme.colors.primary}
-                            />
-                            <Text color="textMuted" style={{ fontSize: 10 }}>
-                              {productImagesLoading ? "…" : "Upload"}
-                            </Text>
-                          </>
-                        )}
-                      </Pressable>
-                      <Pressable
-                        accessibilityRole="button"
-                        accessibilityLabel={`${expanded ? "Collapse" : "Expand"} details for ${p.productName}`}
-                        accessibilityState={{ expanded }}
-                        onPress={() =>
-                          setExpandedProductDetailsId(
-                            expanded ? null : p.productId,
-                          )
-                        }
-                        style={{
-                          flex: 1,
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: theme.spacing.sm,
-                          padding: theme.spacing.sm,
-                        }}
-                      >
-                        <View style={{ flex: 3, minWidth: 0 }}>
-                          <Text variant="bodyStrong">
-                            {selectedSnapshotForProduct(p)?.productName ??
-                              p.productName}
-                          </Text>
-                          <Text color="textMuted">
-                            {selectedSnapshotForProduct(p)?.externalSku ??
-                              p.sku ??
-                              p.productCode ??
-                              "No SKU"}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 2, minWidth: 0 }}>
-                          <Text>{productCategoryLabel(p)}</Text>
-                        </View>
-                        <View style={{ flex: 2, minWidth: 0 }}>
-                          <Text>
-                            {selectedSnapshotForProduct(p)
-                              ? `${selectedSnapshotForProduct(p)!.currencyCode} ${(selectedSnapshotForProduct(p)!.unitPriceMinorSnapshot / 100).toFixed(2)}`
-                              : p.basePriceMinor != null
-                                ? `${p.currencyCode ?? ""} ${(p.basePriceMinor / 100).toFixed(2)}`
-                                : "—"}
-                          </Text>
-                        </View>
-                        <View style={{ flex: 2, minWidth: 0 }}>
-                          <Text
-                            variant={
-                              health.label === "Needs attention"
-                                ? "bodyStrong"
-                                : "body"
-                            }
-                            color={
-                              health.label === "Needs attention"
-                                ? "danger"
-                                : "text"
-                            }
-                          >
-                            {health.label}
-                          </Text>
-                        </View>
-                        <Text
-                          color="textMuted"
-                          style={{ width: 24, textAlign: "center" }}
-                        >
-                          {expanded ? "−" : "+"}
-                        </Text>
-                      </Pressable>
-                    </View>
-                    {expanded ? (
-                      <View
-                        style={{
-                          gap: theme.spacing.sm,
-                          padding: theme.spacing.md,
-                          backgroundColor: theme.colors.surfaceAlt,
-                          borderTopWidth: 1,
-                          borderColor: theme.colors.border,
-                        }}
-                      >
-                        <Text variant="bodyStrong">Product details</Text>
-                        <Text>Category: {productCategoryLabel(p)}</Text>
-                        <Text>
-                          Store:{" "}
-                          {stores.find((store) => store.id === selectedStoreId)
-                            ?.name || "—"}
-                        </Text>
-                        <Text>Product code: {p.productCode || "—"}</Text>
-                        <Text>SKU: {p.sku || "—"}</Text>
-                        <Text>Mapping: {health.label}</Text>
-                        {health.detail ? (
-                          <Text color="textMuted">{health.detail}</Text>
-                        ) : null}
                         <View
                           style={{
                             flexDirection: "row",
-                            flexWrap: "wrap",
-                            gap: theme.spacing.sm,
+                            alignItems: "center",
+                            paddingLeft: theme.spacing.sm,
                           }}
                         >
-                          {!hasConfiguredCatalogContext ? (
-                            <Button
-                              label="Edit Product"
-                              size="sm"
-                              disabled={
-                                health.label === "Linked to Business System" ||
-                                health.label === "Needs attention"
-                              }
-                              variant="outline"
-                              onPress={() => {
-                                setEditing(p);
-                                setProduct({
-                                  ...p,
-                                  basePriceMinor: String(
-                                    p.basePriceMinor ?? "",
-                                  ),
-                                  externalProductId:
-                                    p.externalProductIds?.split(", ")[0] ?? "",
-                                });
-                                setShowProduct(true);
-                              }}
-                            />
-                          ) : null}
-                          {canFix ? (
-                            <Button
-                              label="Resolve Conflicting External Links"
-                              size="sm"
-                              variant="outline"
-                              onPress={() => openMappingFix(p)}
-                            />
-                          ) : null}
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`Manage image for ${p.productName}`}
+                            disabled={productImageBusy}
+                            onPress={() => void openProductImage(p)}
+                            style={{
+                              width: 48,
+                              height: 48,
+                              borderRadius: theme.radius.sm,
+                              borderWidth: 1,
+                              borderColor: theme.colors.border,
+                              backgroundColor: theme.colors.surfaceAlt,
+                              alignItems: "center",
+                              justifyContent: "center",
+                              overflow: "hidden",
+                            }}
+                          >
+                            {productImageUri ? (
+                              <Image
+                                key={productImageUri}
+                                source={{ uri: productImageUri }}
+                                resizeMode="cover"
+                                style={{ width: "100%", height: "100%" }}
+                              />
+                            ) : (
+                              <>
+                                <Ionicons
+                                  name="image-outline"
+                                  size={22}
+                                  color={theme.colors.primary}
+                                />
+                                <Text
+                                  color="textMuted"
+                                  style={{ fontSize: 10 }}
+                                >
+                                  {productImagesLoading ? "…" : "Upload"}
+                                </Text>
+                              </>
+                            )}
+                          </Pressable>
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={`View details for ${p.productName}`}
+                            onPress={() => void openProductDetails(p)}
+                            style={{
+                              flex: 1,
+                              flexDirection: "row",
+                              alignItems: "center",
+                              gap: theme.spacing.sm,
+                              padding: theme.spacing.sm,
+                            }}
+                          >
+                            <View style={{ flex: 3, minWidth: 0 }}>
+                              <Text variant="bodyStrong">
+                                {selectedSnapshotForProduct(p)?.productName ??
+                                  p.productName}
+                              </Text>
+                              <Text color="textMuted">
+                                {selectedSnapshotForProduct(p)?.externalSku ??
+                                  p.sku ??
+                                  p.productCode ??
+                                  "No SKU"}
+                              </Text>
+                            </View>
+                            <View style={{ flex: 2, minWidth: 0 }}>
+                              <Text>{productCategoryLabel(p)}</Text>
+                            </View>
+                            <View style={{ flex: 2, minWidth: 0 }}>
+                              <Text>
+                                {selectedSnapshotForProduct(p)
+                                  ? `${selectedSnapshotForProduct(p)!.currencyCode} ${(selectedSnapshotForProduct(p)!.unitPriceMinorSnapshot / 100).toFixed(2)}`
+                                  : p.basePriceMinor != null
+                                    ? `${p.currencyCode ?? ""} ${(p.basePriceMinor / 100).toFixed(2)}`
+                                    : "—"}
+                              </Text>
+                            </View>
+                            <Text
+                              color="textMuted"
+                              style={{ width: 24, textAlign: "center" }}
+                            >
+                              <Ionicons
+                                name="chevron-forward"
+                                size={17}
+                                color={theme.colors.textMuted}
+                              />
+                            </Text>
+                          </Pressable>
                         </View>
-                        <Pressable
-                          accessibilityRole="button"
-                          onPress={() =>
-                            setExpandedProductTechnicalId((current) =>
-                              current === p.productId ? null : p.productId,
-                            )
-                          }
-                          style={{
-                            paddingVertical: theme.spacing.xs,
-                            alignSelf: "flex-start",
-                          }}
-                        >
-                          <Text color="textMuted">
-                            {expandedProductTechnicalId === p.productId
-                              ? "Hide technical details ▲"
-                              : "Technical details ▼"}
-                          </Text>
-                        </Pressable>
-                        {expandedProductTechnicalId === p.productId ? (
-                          <View style={{ gap: theme.spacing.xs }}>
-                            <Text color="textMuted">
-                              Canonical Product ID: {p.productId}
-                            </Text>
-                            <Text color="textMuted">
-                              External Product IDs:{" "}
-                              {p.externalProductIds || "—"}
-                            </Text>
-                            <Text color="textMuted">
-                              Canonical Product identity is organization-wide
-                            </Text>
-                          </View>
-                        ) : null}
                       </View>
-                    ) : null}
-                  </View>
-                );
-              })
-            ) : (
-              <Text color="textMuted">
-                {catalogId
-                  ? "No linked Products are available for this Store."
-                  : "Select a Store or manual catalog to view Products."}
-              </Text>
-            )}
-          </View>
-        </>
-      ) : null}
-      {activeSection === "MAPPINGS" ? (
-        <View
-          style={{
-            gap: theme.spacing.sm,
-            padding: theme.spacing.md,
-            borderWidth: 1,
-            borderColor: theme.colors.border,
-            borderRadius: theme.radius.md,
-          }}
-        >
-          <Text variant="bodyStrong">External Product Links</Text>
-          <Input
-            label="Search External Products"
-            value={mappingSearch}
-            onChangeText={setMappingSearch}
-            placeholder="Product name, category or SKU"
-          />
-          <Text color="textMuted">
-            Showing {filteredCatalogMappings.length} of {catalogMappings.length}{" "}
-            mappings for the selected Store and integration.
-          </Text>
-          <Text color="textMuted">
-            Store-specific external Products and their canonical Memgine Product
-            links. Technical identifiers are available under Details when needed
-            for reconciliation.
-          </Text>
-          <View
-            style={{
-              flexDirection: "row",
-              gap: theme.spacing.sm,
-              padding: theme.spacing.sm,
-              borderBottomWidth: 1,
-              borderColor: theme.colors.border,
-            }}
-          >
-            <Text variant="bodyStrong" style={{ flex: 3 }}>
-              Product
-            </Text>
-            <Text variant="bodyStrong" style={{ flex: 2 }}>
-              Category
-            </Text>
-            <Text variant="bodyStrong" style={{ flex: 2 }}>
-              SKU
-            </Text>
-            <Text variant="bodyStrong" style={{ flex: 2 }}>
-              External Catalog
-            </Text>
-            <Text variant="bodyStrong" style={{ flex: 2 }}>
-              Status
-            </Text>
-            <Text variant="bodyStrong" style={{ width: 38 }}>
-              Link
-            </Text>
-            <Text variant="bodyStrong" style={{ width: 28 }}>
-              {" "}
-            </Text>
-          </View>
-          {filteredCatalogMappings.length ? (
-            filteredCatalogMappings.map((mapping) => {
-              const canonical = mapping.productId
-                ? productNameById.get(mapping.productId)
-                : undefined;
-              const isExpanded = expandedMappingDetailsId === mapping.mappingId;
-              return (
-                <View
-                  key={mapping.mappingId}
-                  style={{
-                    borderWidth: 1,
-                    borderColor: theme.colors.border,
-                    borderRadius: theme.radius.sm,
-                    overflow: "hidden",
-                  }}
-                >
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: theme.spacing.sm,
-                      padding: theme.spacing.sm,
-                    }}
-                  >
-                    <Text style={{ flex: 3 }} variant="bodyStrong">
-                      {mapping.snapshot?.productName?.trim() ||
-                        canonical?.productName ||
-                        mapping.externalSku ||
-                        mapping.externalProductId}
-                    </Text>
-                    <Text style={{ flex: 2 }}>
-                      {mapping.snapshot?.categoryMetadataAvailable
-                        ? mapping.snapshot.externalCategories
-                            ?.map((c) => c.categoryName || c.externalCategoryId)
-                            .join(", ") || "Uncategorized"
-                        : "Category unavailable"}
-                    </Text>
-                    <Text style={{ flex: 2 }}>
-                      {mapping.externalSku || canonical?.sku || "—"}
-                    </Text>
-                    <Text style={{ flex: 2 }}>
-                      {externalCatalogLabel(mapping)}
-                    </Text>
-                    <Text
-                      style={{ flex: 2 }}
-                      color={
-                        !mapping.active || !mapping.productId
-                          ? "danger"
-                          : "text"
-                      }
-                    >
-                      {!mapping.active
-                        ? "Inactive"
-                        : mapping.productId
-                          ? "Linked"
-                          : "Not linked"}
-                    </Text>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={`Link or change Product for ${mapping.snapshot?.productName || mapping.externalSku || "external Product"}`}
-                      disabled={!mapping.active || !mapping.storeId}
-                      onPress={() => openManualRelink(mapping)}
-                      style={{
-                        width: 38,
-                        minHeight: 40,
-                        justifyContent: "center",
-                        alignItems: "center",
-                        opacity: mapping.active && mapping.storeId ? 1 : 0.35,
-                      }}
-                    >
-                      <Text color="primary" style={{ fontSize: 21 }}>
-                        ↗
-                      </Text>
-                    </Pressable>
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel={
-                        isExpanded
-                          ? "Hide mapping details"
-                          : "Show mapping details"
-                      }
-                      accessibilityState={{ expanded: isExpanded }}
-                      onPress={() =>
-                        setExpandedMappingDetailsId(
-                          isExpanded ? null : mapping.mappingId,
-                        )
-                      }
-                      style={{
-                        width: 28,
-                        minHeight: 40,
-                        justifyContent: "center",
-                        alignItems: "center",
-                      }}
-                    >
-                      <Text color="textMuted">{isExpanded ? "−" : "+"}</Text>
-                    </Pressable>
-                  </View>
-                  {isExpanded ? (
-                    <View
-                      style={{
-                        gap: theme.spacing.xs,
-                        padding: theme.spacing.md,
-                        backgroundColor: theme.colors.surfaceAlt,
-                        borderTopWidth: 1,
-                        borderColor: theme.colors.border,
-                      }}
-                    >
-                      <Text variant="bodyStrong">
-                        External Product Link details
-                      </Text>
-                      <Text>
-                        External Product:{" "}
-                        {mapping.snapshot?.productName ||
-                          mapping.externalSku ||
-                          mapping.externalProductId}
-                      </Text>
-                      <Text>
-                        Linked canonical Product ID:{" "}
-                        {mapping.productId || "Not linked"}
-                      </Text>
-                      <Text>
-                        Store:{" "}
-                        {stores.find((store) => store.id === mapping.storeId)
-                          ?.name || "Store unavailable"}
-                      </Text>
-                      <Text>POS catalog: {externalCatalogLabel(mapping)}</Text>
-                      <Text>SKU: {mapping.externalSku || "—"}</Text>
-                      <Pressable
-                        accessibilityRole="button"
-                        onPress={() =>
-                          setExpandedMappingTechnicalId((current) =>
-                            current === mapping.mappingId
-                              ? null
-                              : mapping.mappingId,
-                          )
-                        }
-                        style={{
-                          alignSelf: "flex-start",
-                          paddingVertical: theme.spacing.xs,
-                        }}
-                      >
-                        <Text color="textMuted">
-                          {expandedMappingTechnicalId === mapping.mappingId
-                            ? "Hide technical details ▲"
-                            : "Technical details ▼"}
-                        </Text>
-                      </Pressable>
-                      {expandedMappingTechnicalId === mapping.mappingId ? (
-                        <View style={{ gap: theme.spacing.xs }}>
-                          <Text color="textMuted">
-                            Canonical Product ID: {mapping.productId || "—"}
-                          </Text>
-                          <Text color="textMuted">
-                            Mapping ID: {mapping.mappingId}
-                          </Text>
-                          <Text color="textMuted">
-                            External Product ID:{" "}
-                            {mapping.externalProductId || "—"}
-                          </Text>
-                          <Text color="textMuted">
-                            External Catalog ID:{" "}
-                            {mappingExternalCatalogId(mapping) || "—"}
-                          </Text>
-                          <Text color="textMuted">
-                            Integration ID: {mapping.integrationConfigurationId}
-                          </Text>
-                          <Text color="textMuted">
-                            Store ID: {mapping.storeId || "—"}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })
-          ) : (
-            <Text color="textMuted">
-              No mappings match this Store, catalog and search.
-            </Text>
-          )}
-        </View>
-      ) : null}
-      <Modal
-        visible={relinkMapping !== null}
-        onClose={() => {
-          if (!relinkBusy) setRelinkMapping(null);
-        }}
-        title="Change Memgine Product Link"
-        scrollable
-      >
-        <View style={{ gap: theme.spacing.md }}>
-          <Text color="textMuted">
-            Only this Store-specific external Product link will be reassigned.
-            Existing Products, Benefits, Offers, and historical transactions
-            will not be merged.
-          </Text>
-          {relinkMapping ? (
-            <View
-              style={{
-                gap: theme.spacing.xs,
-                padding: theme.spacing.md,
-                borderRadius: theme.radius.md,
-                backgroundColor: theme.colors.surfaceAlt,
-              }}
-            >
-              <Text variant="bodyStrong">
-                {(relinkMapping.productId
-                  ? productNameById.get(relinkMapping.productId)?.productName
-                  : undefined) ??
-                  (relinkMapping.productId
-                    ? "Linked Memgine Product (other catalog)"
-                    : "Unlinked Product")}
-              </Text>
-              <Text color="textMuted">
-                Currently linked ·{" "}
-                {relinkMapping.externalSku
-                  ? `SKU ${relinkMapping.externalSku}`
-                  : "No SKU"}
-              </Text>
-              <Text color="textMuted">
-                Store:{" "}
-                {stores.find((item) => item.id === relinkMapping.storeId)
-                  ?.name ?? "Store name unavailable"}
-              </Text>
-              <Text color="textMuted">
-                POS Catalog: {externalCatalogLabel(relinkMapping)}
-              </Text>
-            </View>
+                    );
+                  })
+                ) : (
+                  <Text color="textMuted">
+                    {catalogId
+                      ? "No linked Products are available for this Store."
+                      : "Select a Store or manual catalog to view Products."}
+                  </Text>
+                )}
+              </View>
+            </>
           ) : null}
-          <Text color="textMuted">
-            Choose a Product from the eligible results below. Products with the
-            same name in different catalogs remain separate until you explicitly
-            select one.
-          </Text>
-          <Input
-            label="Search existing Memgine Products"
-            value={relinkSearch}
-            onChangeText={(value) => {
-              setRelinkSearch(value);
-              setRelinkCandidates([]);
-              setRelinkTargetId("");
-              setRelinkPreview(null);
-            }}
-            placeholder="Search by Product name or SKU"
-          />
-          <ScrollView style={{ maxHeight: 220 }} nestedScrollEnabled>
-            {relinkCandidatesLoading ? (
-              <Text color="textMuted">Loading eligible Products…</Text>
-            ) : null}
-            {relinkCandidatesError ? (
-              <Text color="danger">{relinkCandidatesError}</Text>
-            ) : null}
-            {!relinkCandidatesLoading &&
-            !relinkCandidatesError &&
-            relinkCandidates.length === 0 ? (
-              <Text color="textMuted">No eligible Products found.</Text>
-            ) : null}
-            {relinkCandidates.map((item) => (
-              <Pressable
-                key={item.productId}
-                onPress={() => {
-                  setRelinkTargetId(item.productId);
-                  setRelinkPreview(null);
-                  setRelinkError(undefined);
-                }}
-                style={{
-                  padding: theme.spacing.sm,
-                  backgroundColor:
-                    relinkTargetId === item.productId
-                      ? theme.colors.surfaceAlt
-                      : "transparent",
-                }}
-              >
-                <Text variant="bodyStrong">
-                  {item.productName} (
-                  {item.categoryName?.trim() || "Uncategorized"})
-                </Text>
-                <Text color="textMuted">
-                  Catalog: {item.catalogName || "Not specified"} · SKU:{" "}
-                  {item.sku || "—"}
-                </Text>
-                <Text color="textMuted">
-                  {item.basePriceMinor == null
-                    ? "Price unavailable"
-                    : `${item.currencyCode || ""} ${(item.basePriceMinor / 100).toFixed(2)}`}
-                </Text>
-              </Pressable>
-            ))}
-          </ScrollView>
-          <Button
-            label="Preview Link Change"
-            variant="outline"
-            disabled={
-              !relinkTargetId ||
-              relinkBusy ||
-              relinkCandidatesLoading ||
-              Boolean(relinkCandidatesError) ||
-              !relinkCandidates.some(
-                (item) => item.productId === relinkTargetId,
-              )
-            }
-            onPress={() => void previewManualRelink()}
-          />
-          {relinkPreview ? (
+          {activeSection === "MAPPINGS" ? (
             <View
               style={{
                 gap: theme.spacing.sm,
@@ -3606,130 +3501,393 @@ export default function OrgAdminProducts() {
                 borderRadius: theme.radius.md,
               }}
             >
-              <Text variant="bodyStrong">
-                Review external Product link change
-              </Text>
-              <Text>Current Product: {relinkPreview.currentProductName}</Text>
-              <Text>New linked Product: {relinkPreview.targetProductName}</Text>
-              {relinkPreview.alreadyLinked ? (
-                <Text color="textMuted">
-                  This POS item is already linked to the selected Product.
+              <Text variant="bodyStrong">Product Mapping</Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: theme.spacing.sm,
+                }}
+              >
+                <View
+                  style={{
+                    flex: 1,
+                    padding: theme.spacing.md,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radius.md,
+                  }}
+                >
+                  <Text color="textMuted">Mapped products</Text>
+                  <Text variant="title">
+                    {
+                      catalogMappings.filter((m) => m.active && m.productId)
+                        .length
+                    }
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    padding: theme.spacing.md,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radius.md,
+                  }}
+                >
+                  <Text color="textMuted">Shared across stores</Text>
+                  <Text variant="title">
+                    {dashboardReady
+                      ? new Set(
+                          catalogMappings
+                            .filter(
+                              (m) => dashboardEvidence.get(m.mappingId)?.shared,
+                            )
+                            .map((m) => m.productId),
+                        ).size
+                      : "—"}
+                  </Text>
+                </View>
+                <View
+                  style={{
+                    flex: 1,
+                    padding: theme.spacing.md,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radius.md,
+                  }}
+                >
+                  <Text color="textMuted">Potential matches</Text>
+                  <Text variant="title">
+                    {dashboardReady
+                      ? [...dashboardEvidence.values()].filter(
+                          (e) => e.matches.length,
+                        ).length
+                      : "—"}
+                  </Text>
+                </View>
+              </View>
+              {mappingDashboardError ? (
+                <Text color="danger">
+                  Unable to verify alternative matches. Refresh Products and try
+                  again.
                 </Text>
+              ) : !dashboardReady ? (
+                <Text color="textMuted">
+                  Checking product links across stores…
+                </Text>
+              ) : null}
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: theme.spacing.sm,
+                }}
+              >
+                <Button
+                  label={
+                    bulkRelinkLoading
+                      ? "Loading products…"
+                      : "Bulk Relink Products"
+                  }
+                  disabled={
+                    bulkRelinkLoading ||
+                    !canCrossCatalogRelink ||
+                    !selectedMaintenanceContext?.canSynchronize ||
+                    !catalogMappings.some((m) => m.active && m.productId)
+                  }
+                  onPress={() => void openBulkRelink()}
+                />
+              </View>
+              {!canCrossCatalogRelink ? (
+                <Text color="textMuted">
+                  Product links can only be changed to another active catalog in
+                  this integration. No eligible target catalog is available.
+                </Text>
+              ) : null}
+              <Input
+                label="Search External Products"
+                value={mappingSearch}
+                onChangeText={setMappingSearch}
+                placeholder="Product name, category or SKU"
+              />
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: theme.spacing.xs,
+                }}
+              >
+                {[
+                  ["ALL", "All"],
+                  ["SHARED", "Shared"],
+                  ["POTENTIAL", "Potential duplicates"],
+                  ["STORE", "Store-specific"],
+                ].map(([key, label]) => (
+                  <Button
+                    key={key}
+                    label={label}
+                    size="sm"
+                    variant={mappingFilter === key ? "primary" : "outline"}
+                    disabled={!dashboardReady && key !== "ALL"}
+                    onPress={() => setMappingFilter(key)}
+                  />
+                ))}
+              </View>
+              <Text color="textMuted">
+                Showing {filteredCatalogMappings.length} of{" "}
+                {catalogMappings.length} mappings for the selected Store and
+                integration.
+              </Text>
+              <Text color="textMuted">
+                Review or change the product links for this store.
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  gap: theme.spacing.sm,
+                  padding: theme.spacing.sm,
+                  borderBottomWidth: 1,
+                  borderColor: theme.colors.border,
+                }}
+              >
+                <Text variant="bodyStrong" style={{ flex: 3 }}>
+                  Product
+                </Text>
+                <Text variant="bodyStrong" style={{ flex: 2 }}>
+                  Category
+                </Text>
+                <Text variant="bodyStrong" style={{ flex: 2 }}>
+                  SKU
+                </Text>
+                <Text variant="bodyStrong" style={{ flex: 2 }}>
+                  Current link
+                </Text>
+                <Text variant="bodyStrong" style={{ flex: 2 }}>
+                  Suggested match
+                </Text>
+                <Text variant="bodyStrong" style={{ width: 38 }}>
+                  Link
+                </Text>
+                <Text variant="bodyStrong" style={{ width: 28 }}>
+                  {" "}
+                </Text>
+              </View>
+              {filteredCatalogMappings.length ? (
+                filteredCatalogMappings.map((mapping) => {
+                  const canonical = mapping.productId
+                    ? dashboardProducts.get(mapping.productId)
+                    : undefined;
+                  const evidence = dashboardEvidence.get(mapping.mappingId);
+                  const isExpanded =
+                    expandedMappingDetailsId === mapping.mappingId;
+                  return (
+                    <View
+                      key={mapping.mappingId}
+                      style={{
+                        borderWidth: 1,
+                        borderColor: theme.colors.border,
+                        borderRadius: theme.radius.sm,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: theme.spacing.sm,
+                          padding: theme.spacing.sm,
+                        }}
+                      >
+                        <Text style={{ flex: 3 }} variant="bodyStrong">
+                          {mapping.snapshot?.productName?.trim() ||
+                            canonical?.productName ||
+                            mapping.externalSku ||
+                            mapping.externalProductId}
+                        </Text>
+                        <Text style={{ flex: 2 }}>
+                          {mapping.snapshot?.categoryMetadataAvailable
+                            ? mapping.snapshot.externalCategories
+                                ?.map(
+                                  (c) => c.categoryName || c.externalCategoryId,
+                                )
+                                .join(", ") || "Uncategorized"
+                            : "Category unavailable"}
+                        </Text>
+                        <Text style={{ flex: 2 }}>
+                          {mapping.externalSku || canonical?.sku || "—"}
+                        </Text>
+                        <Text style={{ flex: 2 }}>
+                          {canonical
+                            ? `${canonical.productName} · ${canonical.catalogName || catalogs.find((c) => c.productCatalogId === canonical.productCatalogId)?.catalogName || "Catalog unavailable"}`
+                            : mapping.productId
+                              ? "Linked product details unavailable"
+                              : "Not linked"}
+                        </Text>
+                        <Text
+                          style={{ flex: 2 }}
+                          color={
+                            !mapping.active || !mapping.productId
+                              ? "danger"
+                              : "text"
+                          }
+                        >
+                          {!mapping.active
+                            ? "Inactive"
+                            : !mapping.productId
+                              ? "Not linked"
+                              : !dashboardReady
+                                ? "—"
+                                : evidence?.suggested
+                                  ? `${evidence.suggested.catalogName || "Existing catalog"} · 1 match`
+                                  : evidence?.matches.length
+                                    ? `${evidence.matches.length} possible match(es)`
+                                    : evidence?.shared
+                                      ? "Already shared"
+                                      : "No alternative match"}
+                        </Text>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Link or change Product for ${mapping.snapshot?.productName || mapping.externalSku || "external Product"}`}
+                          disabled={
+                            bulkRelinkLoading ||
+                            !canCrossCatalogRelink ||
+                            !mapping.active ||
+                            !mapping.productId ||
+                            !mapping.storeId ||
+                            !selectedMaintenanceContext?.canSynchronize
+                          }
+                          onPress={() => void openBulkRelink(mapping.mappingId)}
+                          style={{
+                            width: 38,
+                            minHeight: 40,
+                            justifyContent: "center",
+                            alignItems: "center",
+                            opacity:
+                              mapping.active && mapping.storeId ? 1 : 0.35,
+                          }}
+                        >
+                          <Text color="primary" style={{ fontSize: 21 }}>
+                            ↗
+                          </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isExpanded
+                              ? "Hide mapping details"
+                              : "Show mapping details"
+                          }
+                          accessibilityState={{ expanded: isExpanded }}
+                          onPress={() =>
+                            setExpandedMappingDetailsId(
+                              isExpanded ? null : mapping.mappingId,
+                            )
+                          }
+                          style={{
+                            width: 28,
+                            minHeight: 40,
+                            justifyContent: "center",
+                            alignItems: "center",
+                          }}
+                        >
+                          <Text color="textMuted">
+                            {isExpanded ? "−" : "+"}
+                          </Text>
+                        </Pressable>
+                      </View>
+                      {isExpanded ? (
+                        <View
+                          style={{
+                            gap: theme.spacing.xs,
+                            padding: theme.spacing.md,
+                            backgroundColor: theme.colors.surfaceAlt,
+                            borderTopWidth: 1,
+                            borderColor: theme.colors.border,
+                          }}
+                        >
+                          <Text variant="bodyStrong">
+                            External Product Link details
+                          </Text>
+                          <Text>
+                            External Product:{" "}
+                            {mapping.snapshot?.productName ||
+                              mapping.externalSku ||
+                              mapping.externalProductId}
+                          </Text>
+                          <Text>
+                            Linked Memgine product:{" "}
+                            {canonical?.productName ||
+                              (mapping.productId
+                                ? "Details unavailable"
+                                : "Not linked")}
+                          </Text>
+                          <Text>
+                            Store:{" "}
+                            {stores.find(
+                              (store) => store.id === mapping.storeId,
+                            )?.name || "Store unavailable"}
+                          </Text>
+                          <Text>
+                            POS catalog: {externalCatalogLabel(mapping)}
+                          </Text>
+                          <Text>SKU: {mapping.externalSku || "—"}</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                  );
+                })
               ) : (
                 <Text color="textMuted">
-                  Only this POS item’s Product link will change. No Products are
-                  merged.
+                  No mappings match this Store, catalog and search.
                 </Text>
               )}
-              {relinkPreview.pendingCatalogPreviewCount > 0 ? (
-                <Text color="danger">
-                  {relinkPreview.pendingCatalogPreviewCount} pending catalog
-                  preview(s) may require regeneration.
-                </Text>
-              ) : null}
-              {relinkPreview.warning ? (
-                <Text color="textMuted">{relinkPreview.warning}</Text>
-              ) : null}
             </View>
           ) : null}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setShowRelinkTechnicalDetails((value) => !value)}
-            style={{
-              alignSelf: "flex-start",
-              paddingVertical: theme.spacing.xs,
-            }}
-          >
-            <Text color="textMuted">
-              {showRelinkTechnicalDetails
-                ? "▾ Hide technical details"
-                : "▸ Technical details"}
-            </Text>
-          </Pressable>
-          {showRelinkTechnicalDetails && relinkMapping ? (
-            <View
-              style={{
-                gap: theme.spacing.xs,
-                backgroundColor: theme.colors.surfaceAlt,
-                padding: theme.spacing.md,
-                borderRadius: theme.radius.md,
-              }}
-            >
-              <Text color="textMuted">Organization ID: {org}</Text>
-              <Text color="textMuted">
-                External Product ID: {relinkMapping.externalProductId}
-              </Text>
-              <Text color="textMuted">
-                Mapping ID: {relinkMapping.mappingId}
-              </Text>
-              <Text color="textMuted">
-                Canonical Product ID: {relinkMapping.productId ?? "—"}
-              </Text>
-              <Text color="textMuted">
-                Store ID: {relinkMapping.storeId ?? "—"}
-              </Text>
-              <Text color="textMuted">
-                Integration ID: {relinkMapping.integrationConfigurationId}
-              </Text>
-              <Text color="textMuted">
-                External Catalog ID:{" "}
-                {mappingExternalCatalogId(relinkMapping) ?? "—"}
-              </Text>
-              {relinkPreview ? (
-                <>
-                  <Text color="textMuted">
-                    Previous Product ID: {relinkPreview.currentProductId}
-                  </Text>
-                  <Text color="textMuted">
-                    Selected Product ID: {relinkPreview.targetProductId}
-                  </Text>
-                  <Text color="textMuted">
-                    Preview Catalog ID: {relinkPreview.externalCatalogId}
-                  </Text>
-                </>
-              ) : null}
-              {relinkCandidates.find(
-                (item) => item.productId === relinkTargetId,
-              ) ? (
-                <Text color="textMuted">
-                  Selected Product code:{" "}
-                  {relinkCandidates.find(
-                    (item) => item.productId === relinkTargetId,
-                  )?.productCode ?? "—"}
-                </Text>
-              ) : null}
-            </View>
-          ) : null}
-          <Input
-            label="Reason for reconciliation"
-            value={relinkReason}
-            onChangeText={setRelinkReason}
-            placeholder="Confirmed identical product across stores"
-          />
-          {relinkError ? <Text color="danger">{relinkError}</Text> : null}
-          <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
-            <Button
-              label="Cancel"
-              variant="outline"
-              disabled={relinkBusy}
-              onPress={() => setRelinkMapping(null)}
-            />
-            <Button
-              label="Confirm Link"
-              disabled={
-                relinkBusy ||
-                !relinkPreview ||
-                relinkPreview.alreadyLinked ||
-                relinkPreview.targetProductId !== relinkTargetId ||
-                !relinkReason.trim() ||
-                relinkReason.length > 500
-              }
-              onPress={() => void confirmManualRelink()}
-            />
-          </View>
-        </View>
-      </Modal>
-      {activeSection === "SYNCHRONIZATION" ? (
+        </>
+      )}
+      {bulkRelinkContext ? (
+        <BulkProductRelink
+          scope={bulkRelinkContext.scope}
+          focusMappingId={bulkRelinkContext.focusMappingId}
+          sourceCatalogId={bulkRelinkContext.sourceCatalogId}
+          eligibleCatalogIds={bulkRelinkContext.eligibleCatalogIds}
+          storeName={
+            stores.find((s) => s.id === bulkRelinkContext.scope.storeId)
+              ?.name || "Selected store"
+          }
+          sourceCatalogName={
+            selectedMaintenanceContext?.externalCatalogName ||
+            selectedMaintenanceContext?.catalogName ||
+            "Selected POS catalog"
+          }
+          mappings={bulkRelinkContext.sourceMappings}
+          allMappings={bulkRelinkContext.allMappings}
+          products={bulkRelinkContext.products}
+          operationalIds={bulkRelinkContext.operationalIds}
+          operationalMappingIds={bulkRelinkContext.operationalMappingIds}
+          operationalStoreIds={bulkRelinkContext.operationalStoreIds}
+          storeNames={Object.fromEntries(stores.map((s) => [s.id, s.name]))}
+          catalogNames={Object.fromEntries(
+            catalogs.map((c) => [c.productCatalogId, c.catalogName]),
+          )}
+          width={syncModalWidth}
+          height={viewportHeight}
+          onClose={() => {
+            setBulkRelinkContext(null);
+            setPosPreview(null);
+            void load();
+          }}
+          onComplete={(count) => {
+            closeProductDetails();
+            setBulkRelinkContext(null);
+            setPosPreview(null);
+            setSuccessMessage(`${count} product links updated.`);
+            void load();
+          }}
+        />
+      ) : null}
+      {!detailProduct && activeSection === "SYNCHRONIZATION" ? (
         <View
           style={{
             gap: theme.spacing.sm,
@@ -3769,7 +3927,7 @@ export default function OrgAdminProducts() {
         </View>
       ) : null}
       <Modal
-        visible={showPosSync}
+        visible={showPosSync && !showBulkMatching}
         onClose={resetPosSync}
         title="Sync from POS"
         scrollable
@@ -3824,7 +3982,7 @@ export default function OrgAdminProducts() {
         </View>
       </Modal>
       <Modal
-        visible={posPreview !== null}
+        visible={posPreview !== null && !showBulkMatching}
         onClose={() => {
           setPosPreview(null);
           setShowApplyConfirmation(false);
@@ -3995,6 +4153,23 @@ export default function OrgAdminProducts() {
                       onPress={() => setShowReviewChanges(true)}
                     />
                   </View>
+                  {newPreviewRows.length > 0 ? (
+                    <View
+                      style={{
+                        padding: theme.spacing.sm,
+                        backgroundColor: theme.colors.warningSoft,
+                        borderRadius: theme.radius.md,
+                      }}
+                    >
+                      <Text color="warning" variant="bodyStrong">
+                        Review new products before syncing.
+                      </Text>
+                      <Text>
+                        Link products already available in another store. Create
+                        new only for products you want to keep separate.
+                      </Text>
+                    </View>
+                  ) : null}
                   {previewLinkNotice ? (
                     <Text color="success">{previewLinkNotice}</Text>
                   ) : null}
@@ -4020,11 +4195,9 @@ export default function OrgAdminProducts() {
                       Incremental synchronization — selected Products
                     </Text>
                     <Text color="textMuted">
-                      Select individual NEW Products to create a canonical
-                      Memgine Product, or MATCHED Products to reuse an existing
-                      one. Only selected rows are synchronized; all other rows
-                      remain untouched. Generate a fresh preview after each
-                      batch.
+                      Sync selected existing product links here. To create new
+                      products or review possible matches, use Review / Select
+                      POS Products.
                     </Text>
                     <Text>
                       {selectedPartialCount} selected · {selectedLinkedCount}{" "}
@@ -4296,12 +4469,16 @@ export default function OrgAdminProducts() {
                         <Button
                           label={
                             row.action === "NEW"
-                              ? "Link Existing Memgine Product"
+                              ? "Review Product"
                               : "Resolve Conflict"
                           }
                           size="sm"
                           variant="outline"
-                          onPress={() => openPreviewResolution(row)}
+                          onPress={() => {
+                            if (row.action === "NEW")
+                              void openBulkMatching(row.rowId);
+                            else void openPreviewResolution(row);
+                          }}
                         />
                       ) : null}
                     </View>
@@ -4609,207 +4786,346 @@ export default function OrgAdminProducts() {
       <Modal
         visible={showBulkMatching}
         onClose={() => {
-          if (!bulkSaving && !bulkRetryLocked && !bulkInFlight.current)
-            setShowBulkMatching(false);
+          if (bulkSaving || bulkRetryLocked || bulkInFlight.current) return;
+          if (syncReview) {
+            setSyncReview(false);
+            setBulkReviewConfirmed(false);
+            return;
+          }
+          setShowBulkMatching(false);
         }}
-        title="Select & Synchronize POS Products"
+        title={
+          syncReview || bulkRetryLocked
+            ? "Review Selected Products"
+            : "Select & Synchronize POS Products"
+        }
         maxWidth={syncModalWidth}
         scrollable={false}
       >
-        <View
-          style={{
-            height: viewportHeight * 0.86,
-            flexShrink: 1,
-            minHeight: 0,
-            gap: theme.spacing.sm,
-          }}
-        >
-          <Text variant="bodyStrong">
-            {bulkCount} selected · {bulkNewIds.length} create ·{" "}
-            {bulkSelectedEntries.length} link / {newPreviewRows.length} eligible
-          </Text>
-          {!bulkRetryLocked ? (
-            <View style={{ gap: theme.spacing.xs }}>
-              <Text variant="bodySmall" color="textMuted">
-                {bulkVisibleSelectedCount} visible selected ·{" "}
-                {bulkHiddenSelectedCount} hidden selected
-              </Text>
-              {bulkHiddenSelectedCount > 0 ? (
-                <>
-                  <Text variant="bodySmall" color="danger">
-                    {bulkHiddenSelectedCount} selected product
-                    {bulkHiddenSelectedCount === 1 ? " is" : "s are"} outside
-                    the current filters. Synchronization includes all{" "}
-                    {bulkCount} selected products.
-                  </Text>
+        {syncReview || bulkRetryLocked ? (
+          <ProductMatchingReview
+            height={viewportHeight}
+            footer={
+              <>
+                {bulkError ? <Text color="danger">{bulkError}</Text> : null}
+                {bulkNewIds.length ? (
                   <View
                     style={{
-                      flexDirection: "row",
-                      flexWrap: "wrap",
-                      gap: theme.spacing.xs,
+                      padding: theme.spacing.sm,
+                      backgroundColor: theme.colors.warningSoft,
+                      borderRadius: theme.radius.md,
                     }}
                   >
-                    <Button
-                      label="Show all selected"
-                      size="sm"
-                      variant="outline"
-                      disabled={bulkSaving}
-                      onPress={showAllBulkSelected}
+                    <Text color="warning" variant="bodyStrong">
+                      {bulkNewIds.length} new products will be created.
+                    </Text>
+                    <Text>
+                      {
+                        bulkMatchSuggestions.filter(
+                          (r) =>
+                            bulkNewIds.includes(r.row.rowId) &&
+                            r.candidates.length,
+                        ).length
+                      }{" "}
+                      have possible existing matches. Creating separately does
+                      not automatically share benefits or offers.
+                    </Text>
+                  </View>
+                ) : null}
+                {!bulkRetryLocked ? (
+                  <Checkbox
+                    value={bulkReviewConfirmed}
+                    disabled={bulkSaving}
+                    onValueChange={setBulkReviewConfirmed}
+                    label={
+                      bulkNewIds.length
+                        ? "I reviewed all selected products and explicitly approve the selected new product creation."
+                        : "I approve all selected product changes."
+                    }
+                  />
+                ) : null}
+                <View
+                  style={{
+                    flexDirection: "row",
+                    flexWrap: "wrap",
+                    gap: theme.spacing.sm,
+                  }}
+                >
+                  <Button
+                    label="Back"
+                    variant="outline"
+                    disabled={bulkSaving || bulkRetryLocked}
+                    onPress={() => {
+                      setSyncReview(false);
+                      setBulkReviewConfirmed(false);
+                    }}
+                  />
+                  <Button
+                    label={
+                      bulkSaving
+                        ? "Synchronizing…"
+                        : bulkRetryLocked
+                          ? "Retry same batch"
+                          : `Confirm ${bulkCount} Products`
+                    }
+                    disabled={
+                      bulkSaving ||
+                      (!bulkRetryLocked &&
+                        (!bulkCanSync ||
+                          !bulkReviewConfirmed ||
+                          bulkCandidatesLoading))
+                    }
+                    onPress={() => void syncBulkSelected()}
+                  />
+                </View>
+                {bulkRetryLocked ? (
+                  <View style={{ gap: theme.spacing.xs }}>
+                    <Text color="textMuted">
+                      Retry uses the original idempotency key. If retry cannot
+                      confirm the outcome, check the existing mappings before
+                      abandoning this batch and generating a fresh preview.
+                    </Text>
+                    <Checkbox
+                      value={bulkRecoveryConfirmed}
+                      onValueChange={(value) => {
+                        if (!bulkSaving) setBulkRecoveryConfirmed(value);
+                      }}
+                      label="I have checked the synchronization outcome and want to discard this preview."
                     />
                     <Button
-                      label="Clear hidden selections"
                       size="sm"
                       variant="outline"
-                      disabled={bulkSaving}
-                      onPress={clearHiddenBulkSelections}
+                      label="Discard preview and return"
+                      disabled={bulkSaving || !bulkRecoveryConfirmed}
+                      onPress={() => {
+                        if (bulkInFlight.current) return;
+                        bulkBatch.current = null;
+                        setBulkRetryLocked(false);
+                        setBulkRecoveryConfirmed(false);
+                        setShowBulkMatching(false);
+                        setPosPreview(null);
+                        setPartialSelections([]);
+                        setPreviewLinkNotice(undefined);
+                        setShowPosSync(true);
+                        void load();
+                      }}
                     />
                   </View>
-                </>
-              ) : null}
-            </View>
-          ) : null}
-          <Checkbox
-            value={bulkReviewConfirmed}
-            onValueChange={(value) => {
-              if (!bulkSaving && !bulkRetryLocked)
-                setBulkReviewConfirmed(value);
-            }}
-            label="I reviewed all selected products (including hidden selections) and approve their create/link decisions."
-          />
-          <Button
-            label={
-              bulkSaving
-                ? "Synchronizing…"
-                : bulkRetryLocked
-                  ? "Retry same batch"
-                  : bulkCount === 0
-                    ? "Sync Selected Products"
-                    : `Sync All ${bulkCount} Selected Product${bulkCount === 1 ? "" : "s"}`
+                ) : null}
+              </>
             }
-            disabled={
-              bulkSaving ||
-              (!bulkRetryLocked &&
-                (!bulkCanSync || !bulkReviewConfirmed || bulkCandidatesLoading))
-            }
-            onPress={() => void syncBulkSelected()}
-          />
-          <ScrollView
-            style={{
-              flex: 1,
-              minHeight: 0,
-              ...(Platform.OS === "web"
-                ? ({
-                    overflowY: "scroll",
-                    scrollbarWidth: "auto",
-                    scrollbarColor: "#888888 transparent",
-                  } as any)
-                : {}),
-            }}
-            contentContainerStyle={{
-              gap: theme.spacing.md,
-              paddingRight: theme.spacing.sm,
-              paddingBottom: theme.spacing.md,
-            }}
-            showsVerticalScrollIndicator
-            persistentScrollbar
-            nestedScrollEnabled
           >
             <Text color="textMuted">
-              Filters change which products are visible, not your selection.
-              Sync Selected includes all chosen products, even those hidden by
-              filters. All unselected products remain untouched.
+              {stores.find((s) => s.id === selectedSyncStoreId)?.name ||
+                "Selected store"}{" "}
+              ·{" "}
+              {catalogs.find(
+                (c) => c.productCatalogId === posPreview?.productCatalogId,
+              )?.catalogName ||
+                activeCatalog?.catalogName ||
+                "Selected catalog"}
+            </Text>
+            <Text variant="bodyStrong">
+              {bulkSelectedEntries.length} link · {bulkNewIds.length} create ·{" "}
+              {newPreviewRows.length - bulkCount} not selected
+            </Text>
+            {bulkSelectedEntries.map(({ row, product }) => (
+              <View
+                key={row.rowId}
+                style={{
+                  padding: theme.spacing.sm,
+                  borderWidth: 1,
+                  borderColor: theme.colors.border,
+                  borderRadius: theme.radius.md,
+                }}
+              >
+                <Text variant="bodyStrong">
+                  {row.productName} → {product.productName}
+                </Text>
+                <Text color="textMuted">
+                  Link existing · {product.catalogName || "Memgine catalog"}
+                  {bulkSuggestionStoreSummary([product])}
+                </Text>
+              </View>
+            ))}
+            {bulkMatchSuggestions
+              .filter((r) => bulkNewIds.includes(r.row.rowId))
+              .map(({ row, candidates }) => (
+                <View
+                  key={row.rowId}
+                  style={{
+                    padding: theme.spacing.sm,
+                    borderWidth: 1,
+                    borderColor: theme.colors.border,
+                    borderRadius: theme.radius.md,
+                  }}
+                >
+                  <Text variant="bodyStrong">{row.productName}</Text>
+                  <Text color={candidates.length ? "warning" : "textMuted"}>
+                    {candidates.length
+                      ? "Create separate product despite possible match"
+                      : "Create new product"}
+                  </Text>
+                </View>
+              ))}
+          </ProductMatchingReview>
+        ) : (
+          <View
+            style={{
+              maxHeight: viewportHeight * 0.85,
+              flexShrink: 1,
+              minHeight: 0,
+              gap: theme.spacing.sm,
+            }}
+          >
+            <Text color="textMuted">
+              {stores.find((s) => s.id === selectedSyncStoreId)?.name ||
+                "Selected store"}{" "}
+              ·{" "}
+              {catalogs.find(
+                (c) => c.productCatalogId === posPreview?.productCatalogId,
+              )?.catalogName ||
+                activeCatalog?.catalogName ||
+                "Selected catalog"}
+            </Text>
+            <Text variant="bodyStrong">
+              {newPreviewRows.length} new POS products ·{" "}
+              {bulkCandidatesReady
+                ? bulkMatchSuggestions.filter((r) => r.suggested).length
+                : "—"}{" "}
+              suggested · {bulkCount} selected
             </Text>
             {bulkCandidatesLoading ? (
-              <Text>Finding existing Memgine Products…</Text>
+              <Text>Finding existing products…</Text>
             ) : null}
             {bulkError ? <Text color="danger">{bulkError}</Text> : null}
-            {!bulkRetryLocked ? (
-              <>
-                <Checkbox
-                  value={bulkIncludeLegacy}
-                  label="Include legacy / unavailable products in manual link search (migration only)"
-                  onValueChange={(value) => {
-                    if (bulkSaving || bulkCandidatesLoading) return;
-                    setBulkIncludeLegacy(value);
-                    setBulkReviewConfirmed(false);
-                    if (!value)
-                      setBulkSelections((old) =>
-                        Object.fromEntries(
-                          Object.entries(old).filter(([, id]) =>
-                            bulkOperationalProductIds.has(id),
-                          ),
+            <Input
+              value={bulkSearch}
+              onChangeText={setBulkSearch}
+              placeholder="Search product name, category or SKU"
+            />
+            <MatchingFilters
+              options={[
+                ["ALL", "All"],
+                ["SELECTED", "Selected"],
+                ["UNIQUE", "Unique matches"],
+                ["MULTIPLE", "Review required"],
+                ["NONE", "No match"],
+              ].map(([value, label]) => ({ value, label }))}
+              value={bulkFilter}
+              onChange={(v) => setBulkFilter(v)}
+            />
+            <MatchingFilters
+              options={[
+                { value: "", label: "All categories" },
+                ...bulkCategoryOptions.map((c) => ({ value: c, label: c })),
+              ]}
+              value={bulkCategory}
+              onChange={setBulkCategory}
+            />
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: theme.spacing.xs,
+              }}
+            >
+              <Button
+                size="sm"
+                variant="outline"
+                label="Select filtered unique matches"
+                disabled={
+                  !bulkCandidatesReady ||
+                  !bulkVisibleRows.some((r) => r.suggested)
+                }
+                onPress={() =>
+                  bulkVisibleRows.forEach((r) => {
+                    if (
+                      r.suggested &&
+                      !bulkSelections[r.row.rowId] &&
+                      !bulkCreateIds.includes(r.row.rowId)
+                    )
+                      bulkChoose(r.row.rowId, r.suggested.productId);
+                  })
+                }
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                label="Create unmatched products"
+                disabled={
+                  !bulkCandidatesReady ||
+                  !bulkVisibleRows.some(
+                    (r) => !r.candidates.length && !bulkSelections[r.row.rowId],
+                  )
+                }
+                onPress={() =>
+                  bulkCreate(
+                    bulkVisibleRows
+                      .filter(
+                        (r) =>
+                          !r.candidates.length && !bulkSelections[r.row.rowId],
+                      )
+                      .map((r) => r.row.rowId),
+                  )
+                }
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                label="Clear selections"
+                disabled={!bulkCount}
+                onPress={() => {
+                  setBulkSelections({});
+                  setBulkCreateIds([]);
+                  setBulkReviewConfirmed(false);
+                }}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="About matching"
+                onPress={() => setSyncHelp((v) => !v)}
+              >
+                <Text color="primary">ⓘ</Text>
+              </Pressable>
+              <Button
+                size="sm"
+                variant="ghost"
+                label="Advanced"
+                onPress={() => setSyncAdvanced((v) => !v)}
+              />
+            </View>
+            {syncHelp ? (
+              <Text color="textMuted">
+                Suggestions compare name, SKU, category and variants. Filters do
+                not change your selections. Store prices may differ.
+              </Text>
+            ) : null}
+            {syncAdvanced ? (
+              <Checkbox
+                value={bulkIncludeLegacy}
+                label="Include legacy / unavailable products in manual search (migration only)"
+                onValueChange={(v) => {
+                  setBulkIncludeLegacy(v);
+                  setBulkReviewConfirmed(false);
+                  if (!v)
+                    setBulkSelections((old) =>
+                      Object.fromEntries(
+                        Object.entries(old).filter(([, id]) =>
+                          bulkOperationalProductIds.has(id),
                         ),
-                      );
-                  }}
-                />
-                <Input
-                  value={bulkSearch}
-                  onChangeText={(value) => {
-                    if (bulkSaving || bulkRetryLocked) return;
-                    setBulkSearch(value);
-                    setBulkReviewConfirmed(false);
-                  }}
-                  placeholder="Search POS name, SKU, ID or category"
-                />
-                <ScrollView
-                  horizontal
-                  keyboardShouldPersistTaps="handled"
-                  style={{ flexGrow: 0 }}
-                  contentContainerStyle={{ gap: theme.spacing.xs }}
-                >
-                  {[
-                    ["ALL", "All"],
-                    ["SELECTED", "Selected"],
-                    ["UNIQUE", "Unique matches"],
-                    ["MULTIPLE", "Multiple matches"],
-                    ["NONE", "No match"],
-                  ].map(([key, label]) => (
-                    <Button
-                      key={key}
-                      label={label}
-                      size="sm"
-                      variant={bulkFilter === key ? undefined : "outline"}
-                      disabled={bulkSaving}
-                      onPress={() => {
-                        setBulkFilter(key);
-                        setBulkReviewConfirmed(false);
-                      }}
-                    />
-                  ))}
-                </ScrollView>
-                {bulkCategoryOptions.length ? (
-                  <ScrollView
-                    horizontal
-                    style={{ flexGrow: 0 }}
-                    contentContainerStyle={{ gap: theme.spacing.xs }}
-                  >
-                    <Button
-                      label="All categories"
-                      size="sm"
-                      variant={bulkCategory === "" ? undefined : "outline"}
-                      disabled={bulkSaving}
-                      onPress={() => {
-                        setBulkCategory("");
-                        setBulkReviewConfirmed(false);
-                      }}
-                    />
-                    {bulkCategoryOptions.map((category) => (
-                      <Button
-                        key={category}
-                        label={category}
-                        size="sm"
-                        variant={
-                          bulkCategory === category ? undefined : "outline"
-                        }
-                        disabled={bulkSaving}
-                        onPress={() => {
-                          setBulkCategory(category);
-                          setBulkReviewConfirmed(false);
-                        }}
-                      />
-                    ))}
-                  </ScrollView>
-                ) : null}
+                      ),
+                    );
+                }}
+              />
+            ) : null}
+            {bulkHiddenSelectedCount > 0 ? (
+              <>
+                <Text color="danger">
+                  {bulkHiddenSelectedCount} selected products are outside the
+                  current filters.
+                </Text>
                 <View
                   style={{
                     flexDirection: "row",
@@ -4820,38 +5136,14 @@ export default function OrgAdminProducts() {
                   <Button
                     size="sm"
                     variant="outline"
-                    label="Create filtered as new"
-                    disabled={bulkSaving || !bulkVisibleRows.length}
-                    onPress={() =>
-                      bulkCreate(bulkVisibleRows.map((e) => e.row.rowId))
-                    }
+                    label="Show all selected"
+                    onPress={showAllBulkSelected}
                   />
                   <Button
                     size="sm"
                     variant="outline"
-                    label="Select filtered unique matches"
-                    disabled={
-                      bulkSaving ||
-                      bulkCandidatesLoading ||
-                      !bulkVisibleRows.some((e) => e.suggested)
-                    }
-                    onPress={() => {
-                      bulkVisibleRows.forEach((e) => {
-                        if (e.suggested)
-                          bulkChoose(e.row.rowId, e.suggested.productId);
-                      });
-                    }}
-                  />
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    label="Clear all selections"
-                    disabled={bulkSaving || bulkCount === 0}
-                    onPress={() => {
-                      setBulkSelections({});
-                      setBulkCreateIds([]);
-                      setBulkReviewConfirmed(false);
-                    }}
+                    label="Clear hidden selections"
+                    onPress={clearHiddenBulkSelections}
                   />
                 </View>
               </>
@@ -4859,272 +5151,273 @@ export default function OrgAdminProducts() {
             {bulkCount > 500 ? (
               <Text color="danger">Select at most 500 products per batch.</Text>
             ) : null}
-            {bulkCategory ? (
-              <Text color="textMuted">Category: {bulkCategory}</Text>
-            ) : null}
-            {bulkVisibleRows.map(({ row, candidates, suggested }) => {
-              const picked = bulkSelections[row.rowId] ?? "";
-              const isNew = bulkCreateIds.includes(row.rowId);
-              const targetTerm = (bulkTargetSearch[row.rowId] || "")
-                .trim()
-                .toLocaleLowerCase();
-              const manualCandidates = targetTerm
-                ? bulkCandidates
-                    .filter(
-                      (p) =>
-                        p.active &&
-                        p.organizationId === org &&
-                        (bulkIncludeLegacy ||
-                          bulkOperationalProductIds.has(p.productId)) &&
-                        [
-                          p.productName,
-                          p.productCode,
-                          p.sku,
-                          p.catalogName,
-                          p.categoryName,
-                        ].some((v) =>
-                          v?.toLocaleLowerCase().includes(targetTerm),
-                        ),
+            <MatchingList>
+              {bulkCandidatesReady
+                ? [...bulkVisibleRows]
+                    .sort((a, b) =>
+                      a.row.productName.localeCompare(b.row.productName),
                     )
-                    .slice(0, 30)
-                : [];
-              const chosen = bulkCandidates.find((p) => p.productId === picked);
-              const displayedCandidates = [
-                ...new Map(
-                  [
-                    ...candidates.slice(0, 10),
-                    ...manualCandidates,
-                    ...(chosen ? [chosen] : []),
-                  ].map((p) => [p.productId, p]),
-                ).values(),
-              ];
-              return (
-                <View
-                  key={row.rowId}
-                  style={{
-                    gap: theme.spacing.xs,
-                    padding: theme.spacing.sm,
-                    borderWidth: 1,
-                    borderColor: theme.colors.border,
-                    borderRadius: theme.radius.md,
-                  }}
-                >
-                  <Text variant="bodyStrong">
-                    {row.productName} · {row.externalSku || "No SKU"}
-                  </Text>
-                  <Text color="textMuted">
-                    Importing category: {previewCategoryLabel(row)}
-                  </Text>
-                  <Text color="textMuted">
-                    {formatMinor(row.unitPriceMinor, row.currencyCode)}
-                    {row.externalVariantId
-                      ? ` · Variant ${row.externalVariantId}`
-                      : ""}
-                  </Text>
-                  <View
-                    style={{
-                      flexDirection: "row",
-                      flexWrap: "wrap",
-                      gap: theme.spacing.xs,
-                    }}
-                  >
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      label={isNew ? "✓ Create new" : "Create new"}
-                      disabled={bulkSaving || bulkRetryLocked}
-                      onPress={() => bulkCreate([row.rowId])}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      label="Link existing"
-                      disabled={
-                        bulkSaving || bulkRetryLocked || bulkCandidatesLoading
-                      }
-                      onPress={() =>
-                        setBulkOpenTarget((old) =>
-                          old === row.rowId ? "" : row.rowId,
-                        )
-                      }
-                    />
-                    {isNew || picked ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        label="Clear"
-                        disabled={bulkSaving || bulkRetryLocked}
-                        onPress={() => bulkClear(row.rowId)}
-                      />
-                    ) : null}
-                  </View>
-                  {picked && chosen ? (
-                    <Text variant="bodyStrong">
-                      Link to: {chosen.productName} · {chosen.productCode}
-                    </Text>
-                  ) : null}
-                  {bulkOpenTarget === row.rowId && !bulkRetryLocked ? (
-                    <Input
-                      value={bulkTargetSearch[row.rowId] || ""}
-                      onChangeText={(value) =>
-                        setBulkTargetSearch((old) => ({
-                          ...old,
-                          [row.rowId]: value,
-                        }))
-                      }
-                      placeholder="Search existing Memgine products"
-                    />
-                  ) : null}
-                  <Text color="textMuted">
-                    {candidates.length === 1
-                      ? "One suggested match"
-                      : candidates.length === 0
-                        ? "No suggested match"
-                        : `${candidates.length} possible matches — select carefully`}
-                    {bulkSuggestionStoreSummary(candidates)}
-                  </Text>
-                  <View
-                    style={{
-                      flexDirection: wideSyncLayout ? "row" : "column",
-                      flexWrap: wideSyncLayout ? "wrap" : "nowrap",
-                      gap: theme.spacing.sm,
-                    }}
-                  >
-                    {(bulkOpenTarget === row.rowId || (picked && !isNew)
-                      ? displayedCandidates
-                      : []
-                    ).map((candidate) => (
-                      <Pressable
-                        key={candidate.productId}
-                        accessibilityRole="button"
-                        disabled={bulkSaving || bulkRetryLocked}
-                        onPress={() =>
-                          picked === candidate.productId
-                            ? bulkClear(row.rowId)
-                            : bulkChoose(row.rowId, candidate.productId)
-                        }
-                        style={{
-                          padding: theme.spacing.sm,
-                          width: wideSyncLayout ? "48%" : "100%",
-                          borderWidth: 1,
-                          borderRadius: theme.radius.md,
-                          borderColor:
-                            picked === candidate.productId
-                              ? theme.colors.primary
-                              : theme.colors.border,
-                        }}
-                      >
-                        <Text>
-                          {picked === candidate.productId ? "☑" : "☐"}{" "}
-                          {candidate.productName}
-                        </Text>
-                        <Text color="textMuted">
-                          Canonical catalog:{" "}
-                          {candidate.catalogName || "Memgine catalog"}
-                          {!bulkOperationalProductIds.has(candidate.productId)
-                            ? " · Legacy / unavailable"
-                            : ""}
-                        </Text>
-                        {candidateExternalLinks(candidate.productId).length ? (
-                          candidateExternalLinks(candidate.productId).map(
-                            (link) => (
+                    .map(({ row, candidates, suggested }) => {
+                      const picked = bulkSelections[row.rowId];
+                      const chosen = bulkCandidates.find(
+                        (p) => p.productId === picked,
+                      );
+                      const isNew = bulkCreateIds.includes(row.rowId);
+                      const expanded = syncExpandedRow === row.rowId;
+                      const term = (bulkTargetSearch[row.rowId] || "")
+                        .trim()
+                        .toLowerCase();
+                      const manual = bulkOpenTarget === row.rowId;
+                      const available = manual
+                        ? bulkCandidates
+                            .filter(
+                              (p) =>
+                                p.active &&
+                                p.organizationId === org &&
+                                (bulkIncludeLegacy ||
+                                  bulkOperationalProductIds.has(p.productId)) &&
+                                [
+                                  p.productName,
+                                  p.sku,
+                                  p.catalogName,
+                                  p.categoryName,
+                                  ...candidateExternalLinks(p.productId).map(
+                                    (l) =>
+                                      l.snapshot?.externalSku || l.externalSku,
+                                  ),
+                                ].some((v) => v?.toLowerCase().includes(term)),
+                            )
+                            .slice(0, 100)
+                        : candidates;
+                      const displayed = [
+                        ...new Map(
+                          [...available, ...(chosen ? [chosen] : [])].map(
+                            (p) => [p.productId, p],
+                          ),
+                        ).values(),
+                      ];
+                      const source = {
+                        name: row.productName,
+                        sku: row.externalSku || "Unavailable",
+                        category: previewCategoryLabel(row),
+                        price: formatMinor(
+                          row.unitPriceMinor,
+                          row.currencyCode,
+                        ),
+                        store:
+                          stores.find((s) => s.id === selectedSyncStoreId)
+                            ?.name || "Selected store",
+                        catalog:
+                          catalogs.find(
+                            (c) =>
+                              c.productCatalogId ===
+                              posPreview?.productCatalogId,
+                          )?.catalogName ||
+                          activeCatalog?.catalogName ||
+                          "Selected catalog",
+                      };
+                      const target = (
+                        product: OrganizationProduct,
+                        link?: OrganizationCommerceProductMapping,
+                      ) => ({
+                        name:
+                          link?.snapshot?.productName || product.productName,
+                        sku:
+                          link?.snapshot?.externalSku ||
+                          link?.externalSku ||
+                          product.sku ||
+                          "Unavailable",
+                        category: link
+                          ? candidateCategoryLabel(link)
+                          : product.categoryName || "Category unavailable",
+                        price: link?.snapshot
+                          ? formatMinor(
+                              link.snapshot.unitPriceMinorSnapshot,
+                              link.snapshot.currencyCode,
+                            )
+                          : product.basePriceMinor == null
+                            ? "Unavailable"
+                            : formatMinor(
+                                product.basePriceMinor,
+                                product.currencyCode || row.currencyCode,
+                              ),
+                        store: link
+                          ? candidateStoreLabel(link)
+                          : "No operational store link",
+                        catalog: product.catalogName || "Memgine catalog",
+                      });
+                      return (
+                        <MatchingRow
+                          key={row.rowId}
+                          name={source.name}
+                          detail={`${source.sku} · ${source.category} · ${source.price}`}
+                          source={`${source.store} · ${source.catalog}`}
+                          selected={!!picked || isNew}
+                          expanded={expanded}
+                          onExpand={() => {
+                            setSyncExpandedRow(expanded ? "" : row.rowId);
+                            setBulkOpenTarget("");
+                          }}
+                          onSelect={() => {
+                            if (picked || isNew) bulkClear(row.rowId);
+                            else if (suggested)
+                              bulkChoose(row.rowId, suggested.productId);
+                            else setSyncExpandedRow(row.rowId);
+                          }}
+                          status={
+                            isNew
+                              ? "Create new product"
+                              : chosen
+                                ? `Link to: ${chosen.productName}`
+                                : suggested
+                                  ? "1 suggested match"
+                                  : candidates.length
+                                    ? `${candidates.length} possible match(es) · Review required`
+                                    : "No match"
+                          }
+                          suggestion={
+                            chosen || suggested
+                              ? `${(chosen || suggested)?.catalogName || "Memgine catalog"}${bulkSuggestionStoreSummary([(chosen || suggested)!])}`
+                              : undefined
+                          }
+                        >
+                          {isNew && candidates.length ? (
+                            <Text color="warning">
+                              Possible existing product found. Creating
+                              separately will not share its benefits or offers.
+                            </Text>
+                          ) : null}
+                          {manual ? (
+                            <Input
+                              value={bulkTargetSearch[row.rowId] || ""}
+                              onChangeText={(v) =>
+                                setBulkTargetSearch((old) => ({
+                                  ...old,
+                                  [row.rowId]: v,
+                                }))
+                              }
+                              placeholder="Search existing Memgine products"
+                            />
+                          ) : null}
+                          {displayed.map((product) => (
+                            <View
+                              key={product.productId}
+                              style={{
+                                padding: theme.spacing.sm,
+                                borderWidth: 1,
+                                borderColor: theme.colors.border,
+                                borderRadius: theme.radius.md,
+                                gap: theme.spacing.xs,
+                              }}
+                            >
+                              {candidateExternalLinks(product.productId)
+                                .length ? (
+                                candidateExternalLinks(product.productId).map(
+                                  (l) => (
+                                    <ProductMatchComparison
+                                      key={l.mappingId}
+                                      source={source}
+                                      target={target(product, l)}
+                                    />
+                                  ),
+                                )
+                              ) : (
+                                <ProductMatchComparison
+                                  source={source}
+                                  target={target(product)}
+                                />
+                              )}
                               <View
-                                key={link.mappingId}
                                 style={{
-                                  paddingLeft: theme.spacing.md,
-                                  gap: theme.spacing.xs,
+                                  flexDirection: "row",
+                                  flexWrap: "wrap",
                                 }}
                               >
-                                <Text color="textMuted">
-                                  Category: {candidateCategoryLabel(link)}
-                                </Text>
-                                <Text color="textMuted">
-                                  {candidateStoreLabel(link)} ·{" "}
-                                  {externalCatalogLabel(link)} · SKU:{" "}
-                                  {link.snapshot?.externalSku ||
-                                    link.externalSku ||
-                                    "Unavailable"}
-                                </Text>
-                                <Text color="textMuted">
-                                  {categoryComparisonLabel(row, link)}
-                                </Text>
+                                <Button
+                                  size="sm"
+                                  variant={
+                                    picked === product.productId ||
+                                    suggested?.productId === product.productId
+                                      ? "primary"
+                                      : "outline"
+                                  }
+                                  label={
+                                    picked === product.productId
+                                      ? "Selected"
+                                      : "Link existing product"
+                                  }
+                                  onPress={() =>
+                                    bulkChoose(row.rowId, product.productId)
+                                  }
+                                />
                               </View>
-                            ),
-                          )
-                        ) : (
-                          <Text color="textMuted">
-                            Existing external category unavailable — no active
-                            external links
-                          </Text>
-                        )}
-                      </Pressable>
-                    ))}
-                  </View>
-                  {!picked && !isNew && suggested ? (
-                    <Button
-                      label="Select unique suggestion"
-                      disabled={bulkSaving || bulkRetryLocked}
-                      size="sm"
-                      variant="outline"
-                      onPress={() => {
-                        if (!bulkSaving && !bulkRetryLocked)
-                          bulkChoose(row.rowId, suggested.productId);
-                      }}
-                    />
-                  ) : null}
-                </View>
-              );
-            })}
-            <View
-              style={{
-                flexDirection: "row",
-                flexWrap: "wrap",
-                gap: theme.spacing.sm,
+                            </View>
+                          ))}
+                          <View
+                            style={{
+                              flexDirection: "row",
+                              flexWrap: "wrap",
+                              gap: theme.spacing.xs,
+                            }}
+                          >
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              label={
+                                manual
+                                  ? "Show suggestions"
+                                  : "Search another product"
+                              }
+                              onPress={() =>
+                                setBulkOpenTarget(manual ? "" : row.rowId)
+                              }
+                            />
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              label={
+                                candidates.length
+                                  ? "Create separate product"
+                                  : "Create new product"
+                              }
+                              onPress={() => bulkCreate([row.rowId])}
+                            />
+                            {picked || isNew ? (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                label="Clear"
+                                onPress={() => bulkClear(row.rowId)}
+                              />
+                            ) : null}
+                          </View>
+                          {chosen || suggested ? (
+                            <ProductMappingPreview
+                              key={(chosen || suggested)!.productId}
+                              source={source}
+                              target={target(
+                                (chosen || suggested)!,
+                                candidateExternalLinks(
+                                  (chosen || suggested)!.productId,
+                                )[0],
+                              )}
+                            />
+                          ) : null}
+                        </MatchingRow>
+                      );
+                    })
+                : null}
+            </MatchingList>
+            <Button
+              label={`Review ${bulkCount} Selected Products`}
+              disabled={!bulkCanSync || bulkCandidatesLoading || bulkSaving}
+              onPress={() => {
+                setBulkReviewConfirmed(false);
+                setSyncReview(true);
               }}
-            >
-              <Button
-                label="Cancel"
-                variant="outline"
-                disabled={bulkSaving || bulkRetryLocked}
-                onPress={() => setShowBulkMatching(false)}
-              />
-            </View>
-            {bulkRetryLocked ? (
-              <View style={{ gap: theme.spacing.xs }}>
-                <Text color="textMuted">
-                  Retry uses the original idempotency key. If retry cannot
-                  confirm the outcome, check the existing mappings before
-                  abandoning this batch and generating a fresh preview.
-                </Text>
-                <Checkbox
-                  value={bulkRecoveryConfirmed}
-                  onValueChange={(value) => {
-                    if (!bulkSaving) setBulkRecoveryConfirmed(value);
-                  }}
-                  label="I have checked the synchronization outcome and want to discard this preview."
-                />
-                <Button
-                  size="sm"
-                  variant="outline"
-                  label="Discard preview and return"
-                  disabled={bulkSaving || !bulkRecoveryConfirmed}
-                  onPress={() => {
-                    if (bulkInFlight.current) return;
-                    bulkBatch.current = null;
-                    setBulkRetryLocked(false);
-                    setBulkRecoveryConfirmed(false);
-                    setShowBulkMatching(false);
-                    setPosPreview(null);
-                    setPartialSelections([]);
-                    setPreviewLinkNotice(undefined);
-                    setShowPosSync(true);
-                    void load();
-                  }}
-                />
-              </View>
-            ) : null}
-          </ScrollView>
-        </View>
+            />
+          </View>
+        )}
       </Modal>
       <Modal
         visible={resolvingPreviewRow !== null}
@@ -5552,7 +5845,9 @@ export default function OrgAdminProducts() {
                         variant="outline"
                         onPress={() => {
                           setShowReviewChanges(false);
-                          openPreviewResolution(row);
+                          if (row.action === "NEW")
+                            void openBulkMatching(row.rowId);
+                          else void openPreviewResolution(row);
                         }}
                       />
                     ) : null}
@@ -5576,7 +5871,13 @@ export default function OrgAdminProducts() {
                 onPress={() => setShowReviewChanges(false)}
               />
               <Button
-                label="Approve and continue"
+                label={
+                  posPreview.rows.some(
+                    (r) => r.action === "NEW" && r.eligibleForApply && r.active,
+                  )
+                    ? "Review new products first"
+                    : "Approve and continue"
+                }
                 disabled={
                   blockingPreviewRows.length > 0 ||
                   !posPreview.fullCatalogComplete ||
@@ -5585,7 +5886,8 @@ export default function OrgAdminProducts() {
                 }
                 onPress={() => {
                   setShowReviewChanges(false);
-                  setShowApplyConfirmation(true);
+                  if (newPreviewRows.length) void openBulkMatching();
+                  else setShowApplyConfirmation(true);
                 }}
               />
             </View>

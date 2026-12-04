@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 333-reviewed-product-sync
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/333-reviewed-product-sync.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

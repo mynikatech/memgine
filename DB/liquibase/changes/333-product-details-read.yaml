@@ -1,0 +1,14 @@
+databaseChangeLog:
+  - changeSet:
+      id: 333-product-details-read
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/333-product-details-read.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8
+      rollback:
+        - sql:
+            sql: DROP FUNCTION IF EXISTS "${schemaName}".commerce_product_details_read(varchar,varchar,varchar);

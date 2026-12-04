@@ -225,6 +225,53 @@ class CommerceService(
         }
     }
 
+    fun bulkProductRelink(
+        organizationId: String,
+        request: CommerceBulkRelinkRequestDto,
+        actorUserId: String,
+        confirm: Boolean
+    ): kotlinx.serialization.json.JsonObject = translate {
+        val org = validId(organizationId)
+        val store = validId(request.storeId)
+        val integration = validId(request.integrationConfigurationId)
+        val targetCatalog = validId(request.targetCatalogId)
+        val externalCatalog = request.externalCatalogId.trim()
+        if (externalCatalog.isBlank() || externalCatalog.length > 160 || request.entries.size !in 1..500 ||
+            request.entries.map { it.mappingId }.distinct().size != request.entries.size) {
+            throw BadRequestException("Select 1 to 500 distinct product links")
+        }
+        request.entries.forEach { validId(it.mappingId); validId(it.targetProductId) }
+        val entries = Json.encodeToString(request.entries)
+        val result = if (confirm) {
+            if (!request.approved || request.reason.isBlank() || request.reason.length > 500 ||
+                request.idempotencyKey.isBlank() || request.idempotencyKey.length > 160 ||
+                request.entries.any { (it.expectedMappingVersionNo ?: 0) < 1 ||
+                    (it.expectedTargetProductVersionNo ?: 0) < 1 ||
+                    (it.benefitCount ?: -1) < 0 || (it.offerCount ?: -1) < 0 }) {
+                throw BadRequestException("Review and approve the selected product links first")
+            }
+            sql.confirmBulkProductRelink(org, store, integration, externalCatalog, targetCatalog,
+                entries, request.reason.trim(), request.idempotencyKey.trim(), actorUserId)
+        } else {
+            sql.previewBulkProductRelink(org, store, integration, externalCatalog, targetCatalog, entries, actorUserId)
+        }
+        Json.parseToJsonElement(result).jsonObject
+    }
+    
+    fun productDetailsRead(
+        organizationId: String,
+        productId: String,
+        actorUserId: String
+    ): kotlinx.serialization.json.JsonObject = translate {
+        Json.parseToJsonElement(
+            sql.productDetailsRead(
+                validId(organizationId),
+                validId(productId),
+                actorUserId
+            )
+        ).jsonObject
+    }
+
     fun previewManualProductRelink(
         organizationId: String,
         mappingId: String,

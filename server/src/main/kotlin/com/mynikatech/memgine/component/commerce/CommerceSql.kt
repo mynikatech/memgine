@@ -235,6 +235,30 @@ interface CommerceSql {
         @Bind("search") search: String
     ): List<CommerceManualRelinkCandidateRow>
 
+    @SqlQuery("SELECT CAST(commerce_preview_bulk_product_relink(:org,:store,:integration,:catalog,:targetCatalog,CAST(:entries AS jsonb),:actor) AS text)")
+    fun previewBulkProductRelink(
+        @Bind("org") organizationId: String, @Bind("store") storeId: String,
+        @Bind("integration") integrationId: String, @Bind("catalog") externalCatalogId: String,
+        @Bind("targetCatalog") targetCatalogId: String, @Bind("entries") entries: String,
+        @Bind("actor") actorUserId: String
+    ): String
+
+    @SqlQuery("SELECT CAST(commerce_confirm_bulk_product_relink(:org,:store,:integration,:catalog,:targetCatalog,CAST(:entries AS jsonb),:reason,:key,:actor) AS text)")
+    fun confirmBulkProductRelink(
+        @Bind("org") organizationId: String, @Bind("store") storeId: String,
+        @Bind("integration") integrationId: String, @Bind("catalog") externalCatalogId: String,
+        @Bind("targetCatalog") targetCatalogId: String, @Bind("entries") entries: String,
+        @Bind("reason") reason: String, @Bind("key") idempotencyKey: String,
+        @Bind("actor") actorUserId: String
+    ): String
+    
+    @SqlQuery("SELECT CAST(commerce_product_details_read(:organizationId, :productId, :actorUserId) AS text)")
+    fun productDetailsRead(
+        @Bind("organizationId") organizationId: String,
+        @Bind("productId") productId: String,
+        @Bind("actorUserId") actorUserId: String
+    ): String
+
     @SqlQuery("SELECT CAST(commerce_preview_manual_product_relink(:organizationId, :mappingId, :targetProductId, :actorUserId) AS text)")
     fun previewManualProductRelink(
         @Bind("organizationId") organizationId: String,

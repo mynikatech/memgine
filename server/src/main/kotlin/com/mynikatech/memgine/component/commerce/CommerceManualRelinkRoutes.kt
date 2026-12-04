@@ -2,6 +2,7 @@ package com.mynikatech.memgine.component.commerce
 
 import com.mynikatech.memgine.exception.BadRequestException
 import com.mynikatech.memgine.model.common.ApiResponse
+import com.mynikatech.memgine.net.dto.CommerceBulkRelinkRequestDto
 import com.mynikatech.memgine.net.dto.CommerceManualRelinkPreviewRequestDto
 import com.mynikatech.memgine.net.dto.CommerceManualRelinkConfirmRequestDto
 import com.mynikatech.memgine.security.authenticatedPrincipal
@@ -16,6 +17,23 @@ import io.ktor.server.routing.route
 
 /** Install alongside commerceRoutes(service) within the existing authenticated API route tree. */
 fun Route.commerceManualRelinkRoutes(service: CommerceService) {
+    route("/organizations/{organizationId}/commerce/product-mappings/bulk-relink") {
+        post("/preview") {
+            val organizationId = call.parameters["organizationId"]?.takeIf { it.isNotBlank() }
+                ?: throw BadRequestException("Organization is required")
+            val actor = call.authenticatedPrincipal().userId
+            val request = call.receive<CommerceBulkRelinkRequestDto>()
+            call.respond(ApiResponse.success(service.bulkProductRelink(organizationId, request, actor, false), call.callId))
+        }
+        post("/confirm") {
+            val organizationId = call.parameters["organizationId"]?.takeIf { it.isNotBlank() }
+                ?: throw BadRequestException("Organization is required")
+            val actor = call.authenticatedPrincipal().userId
+            val request = call.receive<CommerceBulkRelinkRequestDto>()
+            call.respond(ApiResponse.success(service.bulkProductRelink(organizationId, request, actor, true), call.callId))
+        }
+    }
+
     route("/organizations/{organizationId}/commerce/product-mappings/{mappingId}") {
         get("/relink-candidates") {
             val organizationId = call.parameters["organizationId"]?.takeIf { it.isNotBlank() }

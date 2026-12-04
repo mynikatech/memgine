@@ -30,7 +30,8 @@ data class CommerceBulkProductLinkRequest(
 data class CommercePartialApplyRequest(
     val approved: Boolean,
     val idempotencyKey: String,
-    val rowIds: List<String>
+    val rowIds: List<String>,
+    val createRowIds: List<String> = emptyList()
 )
 @Serializable
 data class CommercePartialApplyResult(
@@ -62,15 +63,25 @@ fun Route.commerceCatalogSyncBulkRoutes(jdbi: Jdbi) {
                 rowId.substringAfterLast(':').toIntOrNull()?.takeIf { it > 0 }
                     ?: throw BadRequestException("Invalid preview row ID")
             }
+            if (request.createRowIds.distinct().size != request.createRowIds.size ||
+                !request.rowIds.containsAll(request.createRowIds)) {
+                throw BadRequestException("Create decisions must belong to selected rows")
+            }
+            val createPayload = kotlinx.serialization.json.buildJsonArray {
+                request.createRowIds.forEach { id ->
+                    add(kotlinx.serialization.json.JsonPrimitive(numbers[request.rowIds.indexOf(id)]))
+                }
+            }.toString()
             val payload = kotlinx.serialization.json.buildJsonArray {
                 numbers.forEach { add(kotlinx.serialization.json.JsonPrimitive(it)) }
             }.toString()
             val result = jdbi.withHandle<String, Exception> { handle ->
-                handle.createQuery("SELECT commerce_partial_apply_catalog_sync_preview(:org,:preview,:key,CAST(:rows AS jsonb),:actor)::text")
+                handle.createQuery("SELECT commerce_reviewed_partial_apply_catalog_sync_preview(:org,:preview,:key,CAST(:rows AS jsonb),CAST(:createRows AS jsonb),:actor)::text")
                     .bind("org", organizationId)
                     .bind("preview", previewId)
                     .bind("key", request.idempotencyKey)
                     .bind("rows", payload)
+                    .bind("createRows", createPayload)
                     .bind("actor", call.authenticatedPrincipal().userId)
                     .mapTo(String::class.java).one()
             }
