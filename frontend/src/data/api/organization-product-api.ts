@@ -188,6 +188,14 @@ export const organizationProductApi = {
     httpClient.get(
       `/api/v1/organizations/${organizationId}/commerce/product-mappings`,
     ),
+  refreshMapping: (
+    organizationId: string,
+    mappingId: string,
+  ): Promise<ApiResult<OrganizationCommerceProductSnapshot>> =>
+    httpClient.post(
+      `/api/v1/organizations/${encodeURIComponent(organizationId)}/commerce/product-mappings/${encodeURIComponent(mappingId)}/refresh`,
+      {},
+    ),
   deactivateMapping: (
     organizationId: string,
     mappingId: string,

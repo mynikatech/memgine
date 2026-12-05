@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ActivityIndicator,
   Alert,
   Image,
   Platform,
@@ -217,6 +218,11 @@ export default function OrgAdminProducts() {
   >([]);
   const [error, setError] = useState<string>();
   const [successMessage, setSuccessMessage] = useState<string>();
+  const [refreshingProductId, setRefreshingProductId] = useState<string>();
+  const [refreshingMappingId, setRefreshingMappingId] = useState<string>();
+  const refreshInFlight = useRef(false);
+  const refreshOrg = useRef(org);
+  refreshOrg.current = org;
   const [loading, setLoading] = useState(true);
   const [product, setProduct] = useState<any>(emptyProduct);
   const [editing, setEditing] = useState<OrganizationProduct | null>(null);
@@ -1521,6 +1527,89 @@ export default function OrgAdminProducts() {
         operationalIds.add(item.productId);
     }
     return { operationalIds, operationalStoreIds, operationalMappingIds };
+  };
+  const refreshPosProduct = async (
+    item: OrganizationProduct,
+    mappingId?: string,
+  ) => {
+    if (!org || refreshInFlight.current) return;
+    const requestOrg = org;
+    refreshInFlight.current = true;
+    setRefreshingProductId(item.productId);
+    setRefreshingMappingId(mappingId);
+    setError(undefined);
+    setSuccessMessage(undefined);
+    let refreshed = 0;
+    const failures: string[] = [];
+    try {
+      // Read current links and verify the operational catalog of every store.
+      const result = await organizationProductApi.mappings(requestOrg);
+      if (!result.success)
+        throw new Error(
+          result.error?.message || "Unable to load product mappings.",
+        );
+      const { operationalMappingIds } = await loadOperationalCandidateIds(
+        [item],
+        result.data,
+      );
+      const targets = result.data.filter(
+        (m) =>
+          m.active &&
+          m.productId === item.productId &&
+          operationalMappingIds.has(m.mappingId) &&
+          (!mappingId || m.mappingId === mappingId),
+      );
+      if (!targets.length)
+        throw new Error(
+          "No verified active POS mapping is available to refresh.",
+        );
+      for (const target of targets) {
+        if (refreshOrg.current !== requestOrg) break;
+        try {
+          const response = await organizationProductApi.refreshMapping(
+            requestOrg,
+            target.mappingId,
+          );
+          if (!response.success)
+            throw new Error(response.error?.message || "POS refresh failed.");
+          const snapshot = response.data;
+          if (!snapshot)
+            throw new Error("POS did not return a product snapshot.");
+          refreshed += 1;
+          if (refreshOrg.current !== requestOrg) break;
+          const update = (links: OrganizationCommerceProductMapping[]) =>
+            links.map((m) =>
+              m.mappingId === target.mappingId && m.productId === item.productId
+                ? { ...m, snapshot }
+                : m,
+            );
+          setMappings(update);
+          setDetailData((current) =>
+            current ? { ...current, links: update(current.links) } : current,
+          );
+        } catch (e) {
+          failures.push(
+            `${stores.find((s) => s.id === target.storeId)?.name || "Store"}: ${e instanceof Error ? e.message : "Refresh failed."}`,
+          );
+        }
+      }
+      if (refreshOrg.current === requestOrg) {
+        if (refreshed) {
+          setProductsRefreshToken((current) => current + 1);
+          setSuccessMessage(
+            `${item.productName}: ${refreshed} POS ${refreshed === 1 ? "mapping" : "mappings"} refreshed.`,
+          );
+        }
+        if (failures.length) setError(failures.join("; "));
+      }
+    } catch (e) {
+      if (refreshOrg.current === requestOrg)
+        setError(e instanceof Error ? e.message : "Unable to refresh product.");
+    } finally {
+      refreshInFlight.current = false;
+      setRefreshingProductId(undefined);
+      setRefreshingMappingId(undefined);
+    }
   };
   const closeProductDetails = () => {
     detailRequest.current += 1;
@@ -3101,6 +3190,12 @@ export default function OrgAdminProducts() {
                   : undefined
               }
               mappingStatus={health.label}
+              onRefreshMapping={(mappingId) =>
+                void refreshPosProduct(canonical, mappingId)
+              }
+              refreshBusy={Boolean(refreshingProductId)}
+              refreshingMappingId={refreshingMappingId}
+              refreshSuccess={successMessage}
             />
           );
         })()
@@ -3488,12 +3583,14 @@ export default function OrgAdminProducts() {
                   <Text variant="bodyStrong" style={{ flex: 2 }}>
                     Price
                   </Text>
-                  <Text variant="bodyStrong" style={{ width: 24 }}>
-                    {" "}
-                  </Text>
+                  <View style={{ width: 24 }} />
+                  <View style={{ width: 36 }} />
                 </View>
                 {filteredProducts.length ? (
                   filteredProducts.map((p) => {
+                    const canRefresh =
+                      hasConfiguredCatalogContext &&
+                      activeStoreScopeMappings(p).length > 0;
                     const productImageUri = resolveAssetUrl(
                       productImages[p.productId]?.imageUrl,
                     );
@@ -3601,6 +3698,39 @@ export default function OrgAdminProducts() {
                               />
                             </Text>
                           </Pressable>
+                          <View style={{ width: 36, alignItems: "center" }}>
+                            {canRefresh ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={`Refresh ${p.productName} from POS across linked stores`}
+                                disabled={Boolean(refreshingProductId)}
+                                onPress={() => void refreshPosProduct(p)}
+                                style={{
+                                  minWidth: 36,
+                                  minHeight: 44,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                {refreshingProductId === p.productId ? (
+                                  <ActivityIndicator
+                                    size="small"
+                                    color={theme.colors.primary}
+                                  />
+                                ) : (
+                                  <Ionicons
+                                    name="refresh-outline"
+                                    size={20}
+                                    color={
+                                      refreshingProductId
+                                        ? theme.colors.textMuted
+                                        : theme.colors.primary
+                                    }
+                                  />
+                                )}
+                              </Pressable>
+                            ) : null}
+                          </View>
                         </View>
                       </View>
                     );

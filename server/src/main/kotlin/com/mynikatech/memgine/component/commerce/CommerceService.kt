@@ -443,17 +443,80 @@ class CommerceService(
 
     fun refreshProductMapping(organizationId: String, mappingId: String, actorUserId: String): CommerceProductSnapshotDto? = translate {
         val org = validId(organizationId)
-        val mapping = sql.mappings(org, actorUserId).firstOrNull { it.mappingId == validId(mappingId) }
+        val id = validId(mappingId)
+        val mapping = sql.mappings(org, actorUserId).firstOrNull { it.mappingId == id }
             ?: throw NotFoundException("Commerce product mapping was not found")
         val integration = sql.integrations(org, actorUserId).firstOrNull { it.integrationConfigurationId == mapping.integrationConfigurationId }
             ?: throw BadRequestException("Commerce integration is unavailable")
-        if (integration.providerCode.equals("POYNT", ignoreCase = true)) {
-            throw BadRequestException("Poynt mapping refresh requires Store-specific catalog Preview and Apply")
+        val provider = providers.catalogProvider(integration.providerCode)
+            ?: throw BadRequestException("Commerce catalog provider is not available")
+
+        if (!integration.providerCode.equals("POYNT", ignoreCase = true)) {
+            val snapshot = provider.syncProduct(
+                CommerceCatalogProductRequest(org, mapping.integrationConfigurationId, mapping.storeId,
+                    mapping.externalProductId, mapping.externalVariantId, actorUserId)
+            ) ?: throw BadRequestException("Commerce catalog provider is not available")
+            return@translate saveSnapshot(org, snapshot, actorUserId)
         }
-        val snapshot = providers.catalogProvider(integration.providerCode)?.syncProduct(
-            CommerceCatalogProductRequest(org, mapping.integrationConfigurationId, mapping.storeId, mapping.externalProductId, mapping.externalVariantId, actorUserId)
-        ) ?: throw BadRequestException("Commerce catalog provider is not available")
-        saveSnapshot(org, snapshot, actorUserId)
+
+        val store = mapping.storeId?.takeIf { it.isNotBlank() }
+            ?: throw BadRequestException("Poynt Product requires a selected Store")
+        val source = sql.storeCatalogSource(org, store, actorUserId)
+            ?: throw BadRequestException("Store has no selected Commerce catalog source")
+        val catalogId = source.catalogId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: throw BadRequestException("Store has no verified Poynt catalog")
+        if (!source.providerCode.equals("POYNT", ignoreCase = true) ||
+            source.integrationConfigurationId != mapping.integrationConfigurationId) {
+            throw BadRequestException("Poynt Product is not in the Store's effective catalog")
+        }
+        // The legacy mapping reader may omit externalCatalogId. Resolve the exact
+        // persisted mapping using the catalog-qualified stored function, never infer it.
+        val qualified = sql.catalogMappings(org, mapping.integrationConfigurationId, catalogId, actorUserId)
+            .singleOrNull { it.mappingId == id && it.storeId == store }
+            ?: throw BadRequestException("Poynt Product has no verified mapping in this Store catalog")
+        if (qualified.productId != mapping.productId || qualified.externalProductId != mapping.externalProductId ||
+            qualified.externalVariantId != mapping.externalVariantId || qualified.versionNo != mapping.versionNo) {
+            throw ConflictException("Commerce configuration changed; refresh and retry")
+        }
+        requireVerifiedPoyntStoreMapping(org, qualified, store, actorUserId)
+
+        // Poynt's product-by-ID endpoint is business-wide. Read the authoritative
+        // selected catalog instead, and persist ONLY the exact mapped product/variant.
+        val matches = provider.syncCatalog(CommerceCatalogSyncRequest(
+            organizationId = org,
+            integrationConfigurationId = qualified.integrationConfigurationId,
+            storeId = store,
+            incremental = false,
+            actorUserId = actorUserId,
+            externalCatalogId = catalogId
+        )).filter { it.externalProductId == qualified.externalProductId &&
+            it.externalVariantId == qualified.externalVariantId }
+        val snapshot = matches.singleOrNull()
+            ?: throw BadRequestException("Mapped product is missing or ambiguous in the selected POS catalog")
+        validateSnapshot(snapshot)
+        if (snapshot.integrationConfigurationId != qualified.integrationConfigurationId || snapshot.storeId != store) {
+            throw BadRequestException("POS product response does not match the selected Store and integration")
+        }
+
+        // Recheck the mapping and effective catalog after the remote request.
+        val latest = sql.catalogMappings(org, qualified.integrationConfigurationId, catalogId, actorUserId)
+            .singleOrNull { it.mappingId == id && it.storeId == store }
+            ?: throw ConflictException("Commerce configuration changed; refresh and retry")
+        if (latest != qualified) {
+            throw ConflictException("Commerce configuration changed; refresh and retry")
+        }
+        requireVerifiedPoyntStoreMapping(org, latest, store, actorUserId)
+        val snapshotId = sql.saveCatalogQualifiedSnapshot(
+            org, qualified.integrationConfigurationId, store, catalogId, id,
+            qualified.externalProductId, qualified.externalVariantId, snapshot.externalSku,
+            snapshot.productName, snapshot.description, snapshot.currencyCode.uppercase(),
+            snapshot.unitPriceMinorSnapshot, snapshot.active, snapshot.sourceUpdatedAt, actorUserId
+        )
+        val saved = sql.catalogSnapshots(org, qualified.integrationConfigurationId, catalogId, actorUserId)
+            .singleOrNull { it.snapshotId == snapshotId && it.storeId == store &&
+                it.externalProductId == qualified.externalProductId && it.externalVariantId == qualified.externalVariantId }
+            ?: throw NotFoundException("Commerce product snapshot was not saved")
+        snapshotDto(saved, sql.snapshotCategoryMetadata(org, actorUserId).associateBy { it.snapshotId })
     }
 
     /** Generic transaction orchestration. It persists a basket but never invokes a provider in Phase 2. */

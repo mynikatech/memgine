@@ -433,6 +433,31 @@ interface CommerceSql {
         @Bind("actorUserId") actorUserId: String
     ): String
 
+    /** Catalog-qualified snapshot persistence through the W222 stored function.
+     * No direct table writes; database authorization and identity validation remain authoritative. */
+    @SqlQuery("""SELECT save_commerce_product_snapshot(
+        :organizationId, :integrationConfigurationId, :storeId, :externalCatalogId,
+        :mappingId, :externalProductId, :externalVariantId, :externalSku,
+        :productName, :description, :currencyCode, :unitPriceMinorSnapshot,
+        :active, CAST(:sourceUpdatedAt AS timestamptz), :actorUserId)""")
+    fun saveCatalogQualifiedSnapshot(
+        @Bind("organizationId") organizationId: String,
+        @Bind("integrationConfigurationId") integrationConfigurationId: String,
+        @Bind("storeId") storeId: String,
+        @Bind("externalCatalogId") externalCatalogId: String,
+        @Bind("mappingId") mappingId: String,
+        @Bind("externalProductId") externalProductId: String,
+        @Bind("externalVariantId") externalVariantId: String?,
+        @Bind("externalSku") externalSku: String?,
+        @Bind("productName") productName: String,
+        @Bind("description") description: String?,
+        @Bind("currencyCode") currencyCode: String,
+        @Bind("unitPriceMinorSnapshot") unitPriceMinorSnapshot: Long,
+        @Bind("active") active: Boolean,
+        @Bind("sourceUpdatedAt") sourceUpdatedAt: String?,
+        @Bind("actorUserId") actorUserId: String
+    ): String
+
     @SqlQuery("""SELECT save_commerce_product_mapping(
         :organizationId, :integrationConfigurationId, :storeId, :externalProductId,
         :externalVariantId, :externalSku, :active, :actorUserId)""")
