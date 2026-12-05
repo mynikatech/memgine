@@ -1,0 +1,17 @@
+databaseChangeLog:
+  - changeSet:
+      id: 334-product-details-bidirectional-links
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/334-product-details-bidirectional-links.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8
+      rollback:
+        - sqlFile:
+            path: ../sql/333-product-details-read.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

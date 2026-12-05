@@ -91,6 +91,9 @@ type ProductMappingHealth = {
   effectiveMappings?: OrganizationCommerceProductMapping[];
 };
 
+// Keep legacy product actions available in code for future manual catalog workflows.
+const showLegacyProductActions = false;
+
 const emptyProduct = {
   productCode: "",
   productName: "",
@@ -231,6 +234,7 @@ export default function OrgAdminProducts() {
   const [mappingProduct, setMappingProduct] =
     useState<OrganizationProduct | null>(null);
   const [selectedMappingId, setSelectedMappingId] = useState("");
+  const [productSearch, setProductSearch] = useState("");
   const [mappingSearch, setMappingSearch] = useState("");
   const [mappingFilter, setMappingFilter] = useState("ALL");
   const [mappingDashboard, setMappingDashboard] = useState<{
@@ -869,6 +873,87 @@ export default function OrgAdminProducts() {
   const catalogProducts = hasConfiguredCatalogContext
     ? storeProducts
     : scopedProducts;
+  // Search only the existing Store/catalog scope; do not fetch additional products.
+  useEffect(() => {
+    setProductSearch("");
+  }, [org, selectedStoreId, catalogId, selectedMaintenanceContextKey]);
+  const productSearchIndex = useMemo(() => {
+    const index = new Map<string, string[]>();
+    const add = (id: string, values: (string | null | undefined)[]) => {
+      const fields = index.get(id) ?? [];
+      fields.push(
+        ...values
+          .filter((value): value is string => !!value)
+          .map((value) => value.trim().toLocaleLowerCase()),
+      );
+      index.set(id, fields);
+    };
+    for (const p of catalogProducts) {
+      add(p.productId, [
+        p.productName,
+        p.sku,
+        p.productCode,
+        p.categoryName,
+        !hasConfiguredCatalogContext && !p.categoryName
+          ? "Uncategorized"
+          : undefined,
+      ]);
+    }
+    for (const p of scopedProducts) {
+      if (index.has(p.productId)) {
+        add(p.productId, [p.productName, p.sku, p.productCode, p.categoryName]);
+      }
+    }
+    if (hasConfiguredCatalogContext) {
+      const linksByProduct = new Map<
+        string,
+        OrganizationCommerceProductMapping[]
+      >();
+      for (const m of catalogMappings) {
+        if (!m.active || !m.productId || !index.has(m.productId)) continue;
+        const links = linksByProduct.get(m.productId) ?? [];
+        links.push(m);
+        linksByProduct.set(m.productId, links);
+        const snapshot = m.snapshot;
+        add(m.productId, [
+          snapshot?.productName,
+          snapshot?.externalSku,
+          m.externalSku,
+          ...(snapshot?.externalCategories ?? []).map(
+            (c) => c.categoryName?.trim() || c.externalCategoryId,
+          ),
+        ]);
+      }
+      for (const p of catalogProducts) {
+        const links = linksByProduct.get(p.productId) ?? [];
+        const snapshot = links.length === 1 ? links[0].snapshot : null;
+        add(p.productId, [
+          !snapshot
+            ? p.categoryName || "Uncategorized"
+            : !snapshot.categoryMetadataAvailable
+              ? "Category unavailable"
+              : snapshot.externalCategories?.length
+                ? undefined
+                : "Uncategorized",
+        ]);
+      }
+    }
+    return index;
+  }, [
+    catalogProducts,
+    scopedProducts,
+    catalogMappings,
+    hasConfiguredCatalogContext,
+  ]);
+  const filteredProducts = useMemo(() => {
+    const term = productSearch.trim().toLocaleLowerCase();
+    if (!term) return catalogProducts;
+    return catalogProducts.filter((p) =>
+      productSearchIndex
+        .get(p.productId)
+        ?.some((value) => value.includes(term)),
+    );
+  }, [catalogProducts, productSearch, productSearchIndex]);
   // Retrieve image metadata only for the selected Store/catalog's canonical IDs.
   const productImageIdsKey = useMemo(
     () =>
@@ -1548,22 +1633,26 @@ export default function OrgAdminProducts() {
     catalogs,
   ]);
   const relinkSourceCatalogId = selectedMaintenanceContext?.productCatalogId;
-  const relinkEligibleCatalogIds = catalogs
+  const individualRelinkEligibleCatalogIds = catalogs
     .filter(
       (c) =>
         c.active &&
         c.integrationConfigurationId ===
-          selectedMaintenanceContext?.integrationConfigurationId &&
-        c.productCatalogId !== relinkSourceCatalogId,
+          selectedMaintenanceContext?.integrationConfigurationId,
     )
     .map((c) => c.productCatalogId);
+  const relinkEligibleCatalogIds = individualRelinkEligibleCatalogIds.filter(
+    (id) => id !== relinkSourceCatalogId,
+  );
+  const canIndividualRelink =
+    !!relinkSourceCatalogId && individualRelinkEligibleCatalogIds.length > 0;
   const canCrossCatalogRelink =
     !!relinkSourceCatalogId && relinkEligibleCatalogIds.length > 0;
   const openBulkRelink = async (focusMappingId?: string) => {
     if (
       bulkRelinkInFlight.current ||
       !relinkSourceCatalogId ||
-      !canCrossCatalogRelink ||
+      !(focusMappingId ? canIndividualRelink : canCrossCatalogRelink) ||
       !selectedMaintenanceContext?.canSynchronize ||
       !selectedMaintenanceContext.integrationConfigurationId ||
       !selectedMaintenanceContext.externalCatalogId ||
@@ -1609,7 +1698,9 @@ export default function OrgAdminProducts() {
         scope,
         focusMappingId,
         sourceCatalogId: relinkSourceCatalogId,
-        eligibleCatalogIds: relinkEligibleCatalogIds,
+        eligibleCatalogIds: focusMappingId
+          ? individualRelinkEligibleCatalogIds
+          : relinkEligibleCatalogIds,
         products: response.data.filter(
           (p) => p.productCatalogId && activeCatalogIds.has(p.productCatalogId),
         ),
@@ -2982,7 +3073,7 @@ export default function OrgAdminProducts() {
               imageBusy={productImageBusy}
               onRelink={
                 focused &&
-                canCrossCatalogRelink &&
+                canIndividualRelink &&
                 selectedMaintenanceContext?.canSynchronize &&
                 focused.active
                   ? () => void openBulkRelink(focused.mappingId)
@@ -3248,87 +3339,120 @@ export default function OrgAdminProducts() {
           </View>
           {activeSection === "PRODUCTS" ? (
             <>
-              <View
-                style={{
-                  flexDirection: "row",
-                  gap: theme.spacing.sm,
-                  flexWrap: "wrap",
-                }}
-              >
-                <Button
-                  label="Add Product"
-                  disabled={!catalogId || !hasProductMaintenanceContext}
-                  onPress={() => {
-                    setEditing(null);
-                    setProduct(emptyProduct);
-                    setShowProduct(true);
+              {showLegacyProductActions || canSetUpStoreCatalog ? (
+                <View
+                  style={{
+                    flexDirection: "row",
+                    gap: theme.spacing.sm,
+                    flexWrap: "wrap",
                   }}
-                />
-                <Button
-                  label="Resync Catalog"
-                  variant="outline"
-                  disabled={
-                    maintenanceLoading ||
-                    previewLoading ||
-                    applyingPreview ||
-                    !selectedMaintenanceContext?.canSynchronize ||
-                    !catalogId ||
-                    Boolean(posPreview)
-                  }
-                  onPress={() => {
-                    setActiveSection("SYNCHRONIZATION");
-                    setError(undefined);
-                    setSuccessMessage(undefined);
-                    setSelectedSyncIntegrationId(
-                      selectedMaintenanceContext?.integrationConfigurationId ??
-                        "",
-                    );
-                    setSelectedSyncStoreId(selectedStoreId || null);
-                    setShowPosSync(true);
-                  }}
-                />
-                <Button
-                  label="Upload Excel"
-                  variant="outline"
-                  disabled={!catalogId || !hasProductMaintenanceContext}
-                  onPress={() => setShowImport(true)}
-                />
-                {activeCatalog ? (
-                  <Button
-                    label="Edit Catalog"
-                    size="sm"
-                    variant="outline"
-                    disabled={!hasProductMaintenanceContext}
-                    onPress={() => openCatalog(activeCatalog)}
-                  />
-                ) : null}
-                {canSetUpStoreCatalog ? (
-                  <Button
-                    label="Set Up Memgine Catalog"
-                    size="sm"
-                    variant="outline"
-                    onPress={openStoreCatalogSetup}
-                  />
-                ) : null}
-                <Button
-                  label="Add Manual Catalog"
-                  size="sm"
-                  variant="outline"
-                  onPress={() => openCatalog(undefined, true)}
-                />
-                <Button
-                  label="Download Template"
-                  variant="outline"
-                  onPress={downloadImportTemplate}
-                />
-              </View>
+                >
+                  {showLegacyProductActions ? (
+                    <>
+                      <Button
+                        label="Add Product"
+                        disabled={!catalogId || !hasProductMaintenanceContext}
+                        onPress={() => {
+                          setEditing(null);
+                          setProduct(emptyProduct);
+                          setShowProduct(true);
+                        }}
+                      />
+                      <Button
+                        label="Resync Catalog"
+                        variant="outline"
+                        disabled={
+                          maintenanceLoading ||
+                          previewLoading ||
+                          applyingPreview ||
+                          !selectedMaintenanceContext?.canSynchronize ||
+                          !catalogId ||
+                          Boolean(posPreview)
+                        }
+                        onPress={() => {
+                          setActiveSection("SYNCHRONIZATION");
+                          setError(undefined);
+                          setSuccessMessage(undefined);
+                          setSelectedSyncIntegrationId(
+                            selectedMaintenanceContext?.integrationConfigurationId ??
+                              "",
+                          );
+                          setSelectedSyncStoreId(selectedStoreId || null);
+                          setShowPosSync(true);
+                        }}
+                      />
+                      <Button
+                        label="Upload Excel"
+                        variant="outline"
+                        disabled={!catalogId || !hasProductMaintenanceContext}
+                        onPress={() => setShowImport(true)}
+                      />
+                      {activeCatalog ? (
+                        <Button
+                          label="Edit Catalog"
+                          size="sm"
+                          variant="outline"
+                          disabled={!hasProductMaintenanceContext}
+                          onPress={() => openCatalog(activeCatalog)}
+                        />
+                      ) : null}
+                    </>
+                  ) : null}
+                  {canSetUpStoreCatalog ? (
+                    <Button
+                      label="Set Up Memgine Catalog"
+                      size="sm"
+                      variant="outline"
+                      onPress={openStoreCatalogSetup}
+                    />
+                  ) : null}
+                  {showLegacyProductActions ? (
+                    <>
+                      <Button
+                        label="Add Manual Catalog"
+                        size="sm"
+                        variant="outline"
+                        onPress={() => openCatalog(undefined, true)}
+                      />
+                      <Button
+                        label="Download Template"
+                        variant="outline"
+                        onPress={downloadImportTemplate}
+                      />
+                    </>
+                  ) : null}
+                </View>
+              ) : null}
               <View style={{ gap: theme.spacing.sm }}>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: theme.spacing.sm,
+                  }}
+                >
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Input
+                      value={productSearch}
+                      onChangeText={setProductSearch}
+                      placeholder="Search by product name, SKU or category"
+                    />
+                  </View>
+                  {productSearch.length > 0 ? (
+                    <Button
+                      label="Clear"
+                      size="sm"
+                      variant="outline"
+                      onPress={() => setProductSearch("")}
+                    />
+                  ) : null}
+                </View>
                 <Text color="textMuted">
                   {!hasConfiguredCatalogContext && scopedProductsLoading
                     ? "Loading Products…"
                     : hasConfiguredCatalogContext
-                      ? `Showing ${catalogProducts.length} linked Memgine Products for the selected Store.`
-                      : `Showing ${catalogProducts.length} Products in the manual catalog.`}
+                      ? `Showing ${filteredProducts.length} of ${catalogProducts.length} linked Memgine Products for the selected Store.`
+                      : `Showing ${filteredProducts.length} of ${catalogProducts.length} Products in the manual catalog.`}
                   Select a product to view its details and available actions.
                 </Text>
                 {productImagesError ? (
@@ -3368,8 +3492,8 @@ export default function OrgAdminProducts() {
                     {" "}
                   </Text>
                 </View>
-                {catalogProducts.length ? (
-                  catalogProducts.map((p) => {
+                {filteredProducts.length ? (
+                  filteredProducts.map((p) => {
                     const productImageUri = resolveAssetUrl(
                       productImages[p.productId]?.imageUrl,
                     );
@@ -3483,9 +3607,15 @@ export default function OrgAdminProducts() {
                   })
                 ) : (
                   <Text color="textMuted">
-                    {catalogId
-                      ? "No linked Products are available for this Store."
-                      : "Select a Store or manual catalog to view Products."}
+                    {!hasConfiguredCatalogContext && scopedProductsLoading
+                      ? "Loading Products…"
+                      : productSearch.trim() && catalogProducts.length
+                        ? "No products match your search."
+                        : catalogId
+                          ? hasConfiguredCatalogContext
+                            ? "No linked Products are available for this Store."
+                            : "No Products are available in this manual catalog."
+                          : "Select a Store or manual catalog to view Products."}
                   </Text>
                 )}
               </View>
@@ -3751,7 +3881,7 @@ export default function OrgAdminProducts() {
                           accessibilityLabel={`Link or change Product for ${mapping.snapshot?.productName || mapping.externalSku || "external Product"}`}
                           disabled={
                             bulkRelinkLoading ||
-                            !canCrossCatalogRelink ||
+                            !canIndividualRelink ||
                             !mapping.active ||
                             !mapping.productId ||
                             !mapping.storeId ||

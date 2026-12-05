@@ -963,6 +963,23 @@ export function BenefitForm({
     () => new Set(currentCatalogProducts.map((product) => product.productId)),
     [currentCatalogProducts],
   );
+  const productAvailabilityVerified =
+    !pickerLoading &&
+    !pickerSourceLoading &&
+    !pickerError &&
+    !pickerSourceError &&
+    eligibleStores.length > 0 &&
+    Object.keys(storeCatalogs).length === eligibleStores.length &&
+    eligibleStores.every((store) => Boolean(storeCatalogs[store.id]));
+  const unavailableProducts = productAvailabilityVerified
+    ? selectedProducts.filter(({ id }) => !selectedCatalogProductIds.has(id))
+    : [];
+  const unavailableProductIds = new Set(
+    unavailableProducts.map(({ id }) => id),
+  );
+  const availableSelectedProducts = selectedProducts.filter(
+    ({ id }) => !unavailableProductIds.has(id),
+  );
   const filteredProducts = useMemo(() => {
     const query = productSearch.trim().toLowerCase();
     const seen = new Set<string>();
@@ -987,6 +1004,12 @@ export function BenefitForm({
       const next = current.includes(productId)
         ? current.filter((id) => id !== productId)
         : [...current, productId];
+      update("productId", next[0] || undefined);
+      return next;
+    });
+  const removeUnavailableProduct = (productId: string) =>
+    setCommerceProductIds((current) => {
+      const next = current.filter((id) => id !== productId);
       update("productId", next[0] || undefined);
       return next;
     });
@@ -1057,10 +1080,7 @@ export function BenefitForm({
       (availabilityMode === "ALL_STORES" || availabilityStoreIds.length > 0) &&
       (!selectedAdjustmentType ||
         (commerceProductIds.length > 0 &&
-          !pickerLoading &&
-          !pickerSourceLoading &&
-          !pickerError &&
-          !pickerSourceError &&
+          productAvailabilityVerified &&
           commerceProductIds.every((id) =>
             selectedCatalogProductIds.has(id),
           ))) &&
@@ -1107,10 +1127,11 @@ export function BenefitForm({
     if (!validate()) {
       if (
         selectedAdjustmentType &&
+        productAvailabilityVerified &&
         commerceProductIds.some((id) => !selectedCatalogProductIds.has(id))
       ) {
         setCommerceError(
-          "One or more selected Products are not available in the selected Stores. Remove them before saving.",
+          "Remove unavailable products before saving. Select replacements if required.",
         );
       }
       return;
@@ -1359,41 +1380,59 @@ export function BenefitForm({
               <Text variant="bodySmall" color="textMuted">
                 Choose the Products this Benefit applies to.
               </Text>
-              <Text variant="bodySmall" color="textMuted">
-                Each Product appears once. Store availability is based on active
-                POS mappings for the {eligibleStores.length} selected Store(s).
-              </Text>
               {pickerLoading || pickerSourceLoading ? (
                 <Text variant="bodySmall" color="textMuted">
-                  Loading eligible Store catalogs…
+                  Loading product availability…
                 </Text>
               ) : null}
               {pickerError || pickerSourceError ? (
                 <Text variant="bodySmall" color="danger">
-                  {pickerError || pickerSourceError}
+                  Unable to verify product availability. Reopen the form and try
+                  again.
                 </Text>
               ) : null}
-              {selectedProducts.length ? (
+              {unavailableProducts.length > 0 ? (
+                <View style={styles.selectedProducts}>
+                  <Text variant="body" color="danger">
+                    Unavailable Products ({unavailableProducts.length})
+                  </Text>
+                  <Text variant="bodySmall" color="textMuted">
+                    Remove unavailable products before saving. Select
+                    replacements if required.
+                  </Text>
+                  {unavailableProducts.map(({ id, product }) => (
+                    <View key={id} style={styles.unavailableProductRow}>
+                      <Text style={{ flex: 1 }}>
+                        {productPickerLabel(id, product)}
+                      </Text>
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={`Remove ${productPickerLabel(id, product)}`}
+                        style={styles.removeProductButton}
+                        disabled={saving}
+                        onPress={() => removeUnavailableProduct(id)}
+                      >
+                        <Text variant="bodySmall" color="danger">
+                          Remove
+                        </Text>
+                      </Pressable>
+                    </View>
+                  ))}
+                </View>
+              ) : null}
+              {availableSelectedProducts.length ? (
                 <View style={styles.selectedProducts}>
                   <Text variant="bodySmall" color="text">
                     Selected Products
                   </Text>
-                  {selectedProducts.map(({ id, product }) => {
-                    const inCurrentCatalog = selectedCatalogProductIds.has(id);
-                    return (
-                      <Checkbox
-                        key={id}
-                        value
-                        onValueChange={() => toggleCommerceProduct(id)}
-                        label={productPickerLabel(id, product)}
-                        description={
-                          inCurrentCatalog
-                            ? `Available at: ${(eligibleProductStores.get(id) ?? []).join(", ")}`
-                            : "Not available at any selected Store — remove before saving"
-                        }
-                      />
-                    );
-                  })}
+                  {availableSelectedProducts.map(({ id, product }) => (
+                    <Checkbox
+                      key={id}
+                      value
+                      onValueChange={() => toggleCommerceProduct(id)}
+                      label={productPickerLabel(id, product)}
+                    />
+                  ))}
                 </View>
               ) : null}
               <Input
@@ -1401,35 +1440,26 @@ export function BenefitForm({
                 value={productSearch}
                 onChangeText={setProductSearch}
                 placeholder="Search product names"
-                editable={
-                  !pickerLoading &&
-                  !pickerSourceLoading &&
-                  !pickerError &&
-                  !pickerSourceError &&
-                  eligibleStores.length > 0
-                }
+                editable={productAvailabilityVerified}
               />
               <ScrollView style={styles.productList} nestedScrollEnabled>
-                {!pickerLoading &&
-                !pickerSourceLoading &&
-                !pickerSourceError &&
-                !filteredProducts.length ? (
+                {productAvailabilityVerified && !filteredProducts.length ? (
                   <Text variant="bodySmall" color="textMuted">
-                    No additional eligible Products match the selected Stores
-                    and search.
+                    No additional available products match your search.
                   </Text>
                 ) : null}
-                {filteredProducts.map((product) => (
-                  <Checkbox
-                    key={product.productId}
-                    value={false}
-                    onValueChange={() =>
-                      toggleCommerceProduct(product.productId)
-                    }
-                    label={productPickerLabel(product.productId)}
-                    description={`Available at: ${(eligibleProductStores.get(product.productId) ?? []).join(", ")}`}
-                  />
-                ))}
+                {(productAvailabilityVerified ? filteredProducts : []).map(
+                  (product) => (
+                    <Checkbox
+                      key={product.productId}
+                      value={false}
+                      onValueChange={() =>
+                        toggleCommerceProduct(product.productId)
+                      }
+                      label={productPickerLabel(product.productId)}
+                    />
+                  ),
+                )}
               </ScrollView>
               {selectedAdjustmentType === "PRODUCT_PERCENT_OFF" ? (
                 <Input
@@ -2109,6 +2139,20 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#E2E8F0",
     borderRadius: 8,
+  },
+  unavailableProductRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  removeProductButton: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: "#D1D5DB",
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
   },
   storeAvailability: {
     gap: 10,

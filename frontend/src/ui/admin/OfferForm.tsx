@@ -1,4 +1,7 @@
-import { AdvertisedSavingsFields, useAdvertisedSavingsOverride } from "./AdvertisedSavingsFields";
+import {
+  AdvertisedSavingsFields,
+  useAdvertisedSavingsOverride,
+} from "./AdvertisedSavingsFields";
 import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
@@ -385,6 +388,8 @@ export function OfferForm({
   >([]);
   const [organizationProductsLoaded, setOrganizationProductsLoaded] =
     useState(false);
+  const [organizationProductsError, setOrganizationProductsError] =
+    useState(false);
   const [storeCatalogSources, setStoreCatalogSources] = useState<
     Record<
       string,
@@ -396,6 +401,8 @@ export function OfferForm({
     >
   >({});
   const [storeCatalogSourcesLoading, setStoreCatalogSourcesLoading] =
+    useState(false);
+  const [storeCatalogSourcesError, setStoreCatalogSourcesError] =
     useState(false);
   const catalogSourceApi = useMemo(
     () => new CommerceStoreCatalogSourceApi(),
@@ -424,6 +431,7 @@ export function OfferForm({
   useEffect(() => {
     let mounted = true;
     setOrganizationProductsLoaded(false);
+    setOrganizationProductsError(false);
     void organizationProductApi
       .products(offer.organizationId)
       .then((result) => {
@@ -432,10 +440,14 @@ export function OfferForm({
           setOrganizationProducts(result.data);
         } else {
           setOrganizationProducts([]);
+          setOrganizationProductsError(true);
         }
       })
       .catch(() => {
-        if (mounted) setOrganizationProducts([]);
+        if (mounted) {
+          setOrganizationProducts([]);
+          setOrganizationProductsError(true);
+        }
       })
       .finally(() => {
         if (mounted) setOrganizationProductsLoaded(true);
@@ -562,6 +574,7 @@ export function OfferForm({
   useEffect(() => {
     let mounted = true;
     setStoreCatalogSources({});
+    setStoreCatalogSourcesError(false);
     if (mode !== "POS_PRODUCT" || scopeStoreIds.length === 0) {
       setStoreCatalogSourcesLoading(false);
       return () => {
@@ -576,7 +589,10 @@ export function OfferForm({
           offer.organizationId,
           storeId,
         );
-        const source = result.success ? result.data.source : undefined;
+        if (!result.success) {
+          throw new Error("Unable to verify product availability.");
+        }
+        const source = result.data.source;
         return [
           storeId,
           {
@@ -592,7 +608,10 @@ export function OfferForm({
         if (mounted) setStoreCatalogSources(Object.fromEntries(rows));
       })
       .catch(() => {
-        if (mounted) setStoreCatalogSources({});
+        if (mounted) {
+          setStoreCatalogSources({});
+          setStoreCatalogSourcesError(true);
+        }
       })
       .finally(() => {
         if (mounted) setStoreCatalogSourcesLoading(false);
@@ -658,15 +677,35 @@ export function OfferForm({
       scopeStoreIds.some((storeId) => mappedStoreIds.has(storeId)),
     );
   };
-  const productMappingDescription = (productId: string) => {
-    const mappedStoreIds =
-      productMappedStoreIds.get(productId) ?? new Set<string>();
-    const names = activeStores
-      .filter((store) => mappedStoreIds.has(store.id))
-      .map((store) => store.name);
-    if (!names.length) return "No active Store mapping";
-    return `Mapped at: ${names.join(", ")}`;
-  };
+  // Do not mark existing selections as unavailable until the current
+  // scope has been loaded successfully.
+  const productAvailabilityVerified =
+    organizationProductsLoaded &&
+    !organizationProductsError &&
+    !storeAvailabilityLoading &&
+    !storeCatalogSourcesLoading &&
+    !storeCatalogSourcesError &&
+    scopeStoreIds.length > 0 &&
+    scopeStoreIds.every(
+      (id) =>
+        activeStoreIds.has(id) &&
+        Object.prototype.hasOwnProperty.call(storeCatalogSources, id),
+    );
+  const unavailableProductIds = productAvailabilityVerified
+    ? (applicability?.productIds ?? []).filter(
+        (id) =>
+          !canonicalPosProductIds.has(id) || !productIsCompatibleWithScope(id),
+      )
+    : [];
+  const removeUnavailableProduct = (productId: string) =>
+    setApplicability((current) =>
+      current
+        ? {
+            ...current,
+            productIds: current.productIds.filter((id) => id !== productId),
+          }
+        : current,
+    );
   const posProductNames = (configuration: OfferCommerceConfiguration) =>
     configuration.productIds.map(canonicalProductName);
 
@@ -1048,6 +1087,9 @@ export function OfferForm({
       if (storeCatalogSourcesLoading) {
         return "Store catalog availability is still loading.";
       }
+      if (organizationProductsError || storeCatalogSourcesError) {
+        return "Unable to verify product availability. Reopen the form and try again.";
+      }
       if (availabilityMode === "ALL_STORES" && availabilityStoreIds.length) {
         return "ALL_STORES availability cannot include selected Stores.";
       }
@@ -1057,10 +1099,11 @@ export function OfferForm({
           return "One or more selected Stores are no longer active.";
         }
       }
-      if (
-        applicability.productIds.some((id) => !productIsCompatibleWithScope(id))
-      ) {
-        return "Each selected Org Product must have an active mapping in the configured Store scope.";
+      if (!productAvailabilityVerified) {
+        return "Product availability could not be verified. Check availability and try again.";
+      }
+      if (unavailableProductIds.length > 0) {
+        return "Remove unavailable products before saving. Select replacements if required.";
       }
     } else if (mode === "MEMBERSHIP_PRODUCT") {
       if (!membershipApplicability)
@@ -1186,7 +1229,10 @@ export function OfferForm({
     return null;
   };
 
-  const savingsDraft = useAdvertisedSavingsOverride(offer.advertisedSavings, defaultCurrency);
+  const savingsDraft = useAdvertisedSavingsOverride(
+    offer.advertisedSavings,
+    defaultCurrency,
+  );
 
   const handleSave = async () => {
     if (readOnly) return;
@@ -1844,6 +1890,35 @@ export function OfferForm({
                         </View>
                       ) : null}
                     </View>
+                    {unavailableProductIds.length > 0 ? (
+                      <View style={styles.unavailableProducts}>
+                        <Text variant="body" color="danger">
+                          Unavailable Products ({unavailableProductIds.length})
+                        </Text>
+                        <Text variant="bodySmall" color="textMuted">
+                          Remove unavailable products before saving. Select
+                          replacements if required.
+                        </Text>
+                        {unavailableProductIds.map((id) => (
+                          <View key={id} style={styles.unavailableProductRow}>
+                            <Text style={{ flex: 1 }}>
+                              {canonicalProductName(id)}
+                            </Text>
+                            <Pressable
+                              accessibilityRole="button"
+                              accessibilityLabel={`Remove ${canonicalProductName(id)}`}
+                              style={styles.removeProductButton}
+                              disabled={saving}
+                              onPress={() => removeUnavailableProduct(id)}
+                            >
+                              <Text variant="bodySmall" color="danger">
+                                Remove
+                              </Text>
+                            </Pressable>
+                          </View>
+                        ))}
+                      </View>
+                    ) : null}
                     <Input
                       label="Search products"
                       value={productSearch}
@@ -1851,43 +1926,32 @@ export function OfferForm({
                       placeholder="Search name or code"
                     />
                     <Text variant="bodySmall" color="textMuted">
-                      Select canonical Memgine Products by name or code. Each
-                      Product appears once even when it is mapped through OSC,
-                      Ajax, or both.
+                      Select available products by name or code.
                     </Text>
-                    {filteredPosProducts.length === 0 ? (
+                    {productAvailabilityVerified &&
+                    filteredPosProducts.length === 0 ? (
                       <Text variant="bodySmall" color="textMuted">
-                        No canonical Org Products found.
+                        No available products found.
                       </Text>
                     ) : null}
-                    {storeCatalogSourcesLoading ? (
+                    {!organizationProductsLoaded ||
+                    storeAvailabilityLoading ||
+                    storeCatalogSourcesLoading ? (
                       <Text variant="bodySmall" color="textMuted">
-                        Loading Store catalog availability…
+                        Loading product availability…
+                      </Text>
+                    ) : null}
+                    {organizationProductsError || storeCatalogSourcesError ? (
+                      <Text variant="bodySmall" color="danger">
+                        Unable to verify product availability. Reopen the form
+                        and try again.
                       </Text>
                     ) : null}
                     <ScrollView style={styles.productList} nestedScrollEnabled>
-                      {(applicability?.productIds ?? [])
-                        .filter((id) => !canonicalPosProductIds.has(id))
-                        .map((id) => (
-                          <Checkbox
-                            key={`previously-selected-${id}`}
-                            value
-                            label={`${canonicalProductName(id)} — previously selected Product is no longer available in the canonical Product list`}
-                            onValueChange={() =>
-                              setApplicability((current) =>
-                                current
-                                  ? {
-                                      ...current,
-                                      productIds: current.productIds.filter(
-                                        (productId) => productId !== id,
-                                      ),
-                                    }
-                                  : current,
-                              )
-                            }
-                          />
-                        ))}
-                      {filteredPosProducts.map((product) => (
+                      {(productAvailabilityVerified
+                        ? filteredPosProducts
+                        : []
+                      ).map((product) => (
                         <Checkbox
                           key={product.id}
                           value={
@@ -1912,16 +1976,11 @@ export function OfferForm({
                             })
                           }
                           label={product.name}
-                          description={[
+                          description={
                             product.categoryName?.trim()
                               ? `Category: ${product.categoryName.trim()}`
-                              : undefined,
-                            productIsCompatibleWithScope(product.id)
-                              ? productMappingDescription(product.id)
-                              : `${productMappingDescription(product.id)} — unavailable in the configured Store scope`,
-                          ]
-                            .filter(Boolean)
-                            .join("\n")}
+                              : undefined
+                          }
                         />
                       ))}
                     </ScrollView>
@@ -2905,6 +2964,27 @@ const styles = StyleSheet.create({
     gap: 12,
   },
 
+  unavailableProducts: {
+    gap: 8,
+    padding: 10,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    borderRadius: 8,
+  },
+  unavailableProductRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  removeProductButton: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderWidth: 1,
+    borderColor: "#D1D5DB",
+    borderRadius: 8,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   productList: {
     maxHeight: 220,
     borderWidth: 1,

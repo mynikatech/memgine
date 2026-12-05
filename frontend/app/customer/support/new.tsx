@@ -171,9 +171,17 @@ export default function NewCustomerSupportRequest() {
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={
+        Platform.OS === "ios"
+          ? "padding"
+          : Platform.OS === "android"
+            ? "height"
+            : undefined
+      }
+      keyboardVerticalOffset={0}
     >
       <Screen
+        keyboardAware={Platform.OS === "android"}
         header={
           <Header
             title="New Support Request"
@@ -283,24 +291,29 @@ export default function NewCustomerSupportRequest() {
           error={errors.subject}
           placeholder="Briefly describe what you need help with"
         />
-        <TextArea
-          label="Description"
-          required
-          value={description}
-          onChangeText={(value) => {
-            setDescription(value);
-            setErrors((current) => ({ ...current, description: undefined }));
-          }}
-          maxLength={8000}
-          error={errors.description}
-          placeholder="Include any details that will help us investigate."
-        />
-        <Button
-          label={submitting ? "Submitting…" : "Submit request"}
-          fullWidth
-          disabled={submitting || !!loadError}
-          onPress={() => void submit()}
-        />
+        <View style={{ gap: theme.spacing.sm }}>
+          <TextArea
+            label="Description"
+            required
+            value={description}
+            onChangeText={(value) => {
+              setDescription(value);
+              setErrors((current) => ({
+                ...current,
+                description: undefined,
+              }));
+            }}
+            maxLength={8000}
+            error={errors.description}
+            placeholder="Include any details that will help us investigate."
+          />
+          <Button
+            label={submitting ? "Submitting…" : "Submit request"}
+            fullWidth
+            disabled={submitting || !!loadError}
+            onPress={() => void submit()}
+          />
+        </View>
       </Screen>
     </KeyboardAvoidingView>
   );

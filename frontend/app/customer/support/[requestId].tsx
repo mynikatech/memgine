@@ -181,9 +181,17 @@ export default function CustomerSupportRequestDetails() {
   return (
     <KeyboardAvoidingView
       style={{ flex: 1 }}
-      behavior={Platform.OS === "ios" ? "padding" : undefined}
+      behavior={
+        Platform.OS === "ios"
+          ? "padding"
+          : Platform.OS === "android"
+            ? "height"
+            : undefined
+      }
+      keyboardVerticalOffset={0}
     >
       <Screen
+        keyboardAware={Platform.OS === "android"}
         header={
           <Header
             title={request.ticketNumber}
