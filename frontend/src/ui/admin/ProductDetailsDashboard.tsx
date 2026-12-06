@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import {
   ActivityIndicator,
+  Modal,
   Pressable,
   ScrollView,
   View,
@@ -49,6 +50,8 @@ type Props = {
   refreshBusy?: boolean;
   refreshingMappingId?: string;
   refreshSuccess?: string;
+  removalBusy?: boolean;
+  onRemoveMapping?: (mappingId: string) => void;
 };
 type IconName = React.ComponentProps<typeof Ionicons>["name"];
 const usage: { label: ProductUsageKind; icon: IconName }[] = [
@@ -150,7 +153,7 @@ function Panel({
 export default function ProductDetailsDashboard(p: Props) {
   const theme = useTheme();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const wide = width >= 1100;
   const [read, setRead] = useState<{
     key: string;
@@ -212,7 +215,7 @@ export default function ProductDetailsDashboard(p: Props) {
     ? "Details are currently unavailable."
     : "Loading details…";
   const historyItems = data?.history ?? [];
-  const storeLinks = p.links.filter((l) => !!l.storeId && l.active);
+  const storeLinks = p.links.filter((l) => !!l.storeId);
   const stores = [
     ...new Map(
       storeLinks.map((l) => [
@@ -222,7 +225,7 @@ export default function ProductDetailsDashboard(p: Props) {
     ).entries(),
   ];
   const activeStoreCount = stores.filter(([, ls]) =>
-    ls.some((l) => l.snapshot?.active === true),
+    ls.some((l) => l.active && l.snapshot?.active === true),
   ).length;
   const availability = p.loading
     ? "Checking store links…"
@@ -255,6 +258,37 @@ export default function ProductDetailsDashboard(p: Props) {
       </View>
       <View style={{ flex: 1.2 }}>
         {typeof value === "string" ? <Text>{value}</Text> : value}
+      </View>
+    </View>
+  );
+  const renderHistoryEvent = (event: ProductDetailsRead["history"][number]) => (
+    <View
+      key={event.id}
+      style={{
+        flexDirection: "row",
+        gap: theme.spacing.sm,
+        paddingVertical: theme.spacing.xs,
+      }}
+    >
+      <Ionicons name="ellipse" size={11} color={theme.colors.primary} />
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text>
+          {event.kind === "CREATED"
+            ? "Memgine product created"
+            : event.kind === "LINKED"
+              ? `${event.storeId ? p.storeName(event.storeId) : "Organization"}: Mapping added`
+              : event.kind === "REMOVED"
+                ? `${event.storeId ? p.storeName(event.storeId) : "Organization"}: Mapping removed`
+                : `${event.storeId ? p.storeName(event.storeId) : "Organization"}: ${event.oldName ?? "Previous product"} → ${event.newName}`}
+        </Text>
+        {event.catalogName ? (
+          <Text color="textMuted" variant="bodySmall">
+            {event.catalogName}
+          </Text>
+        ) : null}
+        <Text color="textMuted" variant="bodySmall">
+          {event.at}
+        </Text>
       </View>
     </View>
   );
@@ -480,11 +514,13 @@ export default function ProductDetailsDashboard(p: Props) {
                                   )
                                 : "Price unavailable"}
                             </Text>
-                            {p.verified && p.onRefreshMapping ? (
+                            {p.verified && l.active && p.onRefreshMapping ? (
                               <Pressable
                                 accessibilityRole="button"
                                 accessibilityLabel={`Refresh ${name} from POS at ${p.storeName(id)}, ${p.catalogName(l)}`}
-                                disabled={p.refreshBusy || p.loading}
+                                disabled={
+                                  p.refreshBusy || p.removalBusy || p.loading
+                                }
                                 onPress={() =>
                                   p.onRefreshMapping?.(l.mappingId)
                                 }
@@ -513,8 +549,41 @@ export default function ProductDetailsDashboard(p: Props) {
                                 )}
                               </Pressable>
                             ) : null}
+                            {p.verified && p.onRemoveMapping ? (
+                              <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={`Remove mapping for ${name} at ${p.storeName(id)}, ${p.catalogName(l)}`}
+                                disabled={
+                                  p.removalBusy ||
+                                  p.refreshBusy ||
+                                  p.loading ||
+                                  p.relinkBusy
+                                }
+                                onPress={() => p.onRemoveMapping?.(l.mappingId)}
+                                style={{
+                                  minWidth: 32,
+                                  minHeight: 40,
+                                  alignItems: "center",
+                                  justifyContent: "center",
+                                }}
+                              >
+                                <Ionicons
+                                  name="unlink-outline"
+                                  size={18}
+                                  color={
+                                    p.removalBusy
+                                      ? theme.colors.textMuted
+                                      : theme.colors.primary
+                                  }
+                                />
+                              </Pressable>
+                            ) : null}
                           </View>
-                          {l.snapshot?.active !== true ? (
+                          {!l.active ? (
+                            <Text color="textMuted" variant="bodySmall">
+                              Inactive mapping
+                            </Text>
+                          ) : l.snapshot?.active !== true ? (
                             <Text color="textMuted" variant="bodySmall">
                               {l.snapshot?.active === false
                                 ? "Not available"
@@ -537,6 +606,12 @@ export default function ProductDetailsDashboard(p: Props) {
               </Text>
             )}
           </View>
+          {p.verified && stores.length > 0 && p.onRemoveMapping ? (
+            <Text color="textMuted" variant="bodySmall">
+              Use the unlink icon to remove an individual Store mapping. The
+              product and other Store mappings are retained.
+            </Text>
+          ) : null}
           {!p.loading && !p.verified && stores.length > 0 ? (
             <Text color="warning">
               Current store links could not be confirmed.
@@ -785,59 +860,26 @@ export default function ProductDetailsDashboard(p: Props) {
             <Text color="textMuted">No product link changes recorded.</Text>
           ) : (
             <>
-              {(showHistory ? historyItems : historyItems.slice(0, 3)).map(
-                (event) => (
-                  <View
-                    key={event.id}
-                    style={{
-                      flexDirection: "row",
-                      gap: theme.spacing.sm,
-                      paddingVertical: theme.spacing.xs,
-                    }}
-                  >
-                    <Ionicons
-                      name="ellipse"
-                      size={11}
-                      color={theme.colors.primary}
-                    />
-                    <View style={{ flex: 1, gap: 2 }}>
-                      <Text>
-                        {event.kind === "CREATED"
-                          ? "Product created"
-                          : `${event.storeId ? p.storeName(event.storeId) : "Store"}: ${event.oldName ?? "Previous product"} → ${event.newName}`}
-                      </Text>
-                      <Text color="textMuted" variant="bodySmall">
-                        {event.at}
-                      </Text>
-                    </View>
-                  </View>
-                ),
-              )}
-              {historyItems.length > 3 ? (
+              {historyItems.slice(0, 2).map(renderHistoryEvent)}
+              {historyItems.length > 2 ? (
                 <Button
-                  label={
-                    showHistory ? "Show latest 3" : "View recorded history"
-                  }
+                  label={`View all history (${data.historyCount})`}
                   variant="outline"
                   size="sm"
-                  onPress={() => setShowHistory((v) => !v)}
+                  onPress={() => setShowHistory(true)}
                 />
-              ) : null}
-              {showHistory && data.historyCount > historyItems.length ? (
-                <Text color="textMuted">
-                  Showing latest {historyItems.length} of {data.historyCount}{" "}
-                  events.
-                </Text>
               ) : null}
             </>
           )}
         </Panel>
       </View>
-      <Panel title="Previously Linked Products" icon="layers-outline">
+      <Panel title="Previously Linked Memgine Products" icon="layers-outline">
         {!data ? (
           <Text color="textMuted">{dataMessage}</Text>
         ) : data.previous.length === 0 ? (
-          <Text color="textMuted">No previous product links recorded.</Text>
+          <Text color="textMuted">
+            No other Memgine products were previously linked.
+          </Text>
         ) : (
           data.previous.map((item) => (
             <View
@@ -906,6 +948,63 @@ export default function ProductDetailsDashboard(p: Props) {
           </Text>
         ) : null}
       </Panel>
+      <Modal
+        visible={showHistory && !!data}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowHistory(false)}
+      >
+        <View
+          style={{
+            flex: 1,
+            backgroundColor: "rgba(0,0,0,0.45)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: theme.spacing.md,
+          }}
+        >
+          <View
+            accessibilityViewIsModal
+            style={{ width: "100%", maxWidth: 640, maxHeight: height * 0.85 }}
+          >
+            <Card padding="md" style={{ gap: theme.spacing.sm }}>
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: theme.spacing.sm,
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text variant="title">Link History</Text>
+                  <Text color="textMuted" variant="bodySmall">
+                    {p.product.productName} · {data?.historyCount ?? 0} events
+                  </Text>
+                </View>
+                <Button
+                  label="Close"
+                  size="sm"
+                  variant="outline"
+                  onPress={() => setShowHistory(false)}
+                />
+              </View>
+              <ScrollView
+                style={{ maxHeight: Math.max(80, height * 0.6) }}
+                contentContainerStyle={{ gap: theme.spacing.xs }}
+              >
+                {historyItems.map(renderHistoryEvent)}
+              </ScrollView>
+              {data && data.historyCount > historyItems.length ? (
+                <Text color="textMuted" variant="bodySmall">
+                  Showing latest {historyItems.length} of {data.historyCount}{" "}
+                  events.
+                </Text>
+              ) : null}
+            </Card>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }

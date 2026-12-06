@@ -66,6 +66,21 @@ import { CommerceStoreCatalogSourceApi } from "@/src/data/api/commerce-store-cat
 import { organizationPoyntOperationalApi } from "@/src/data/api/platform-poynt-payment-api";
 type ProductSection = "PRODUCTS" | "MAPPINGS" | "SYNCHRONIZATION";
 
+type MappingRemovalTarget = {
+  organizationId: string;
+  mappingId: string;
+  productId: string;
+  productName: string;
+  storeId: string;
+  integrationId: string;
+  externalCatalogId: string;
+  productCatalogId: string;
+  externalProductId: string;
+  externalVariantId: string | null;
+  previewId?: string;
+  sourceMissing?: boolean;
+};
+
 type CatalogMaintenanceContext = {
   key: string;
   storeId: string;
@@ -221,8 +236,17 @@ export default function OrgAdminProducts() {
   const [refreshingProductId, setRefreshingProductId] = useState<string>();
   const [refreshingMappingId, setRefreshingMappingId] = useState<string>();
   const refreshInFlight = useRef(false);
+  const [mappingRemoval, setMappingRemoval] =
+    useState<MappingRemovalTarget | null>(null);
+  const [mappingRemovalBusy, setMappingRemovalBusy] = useState(false);
+  const [mappingRemovalError, setMappingRemovalError] = useState<string>();
+  const removalInFlight = useRef(false);
   const refreshOrg = useRef(org);
   refreshOrg.current = org;
+  useEffect(() => {
+    setMappingRemoval(null);
+    setMappingRemovalError(undefined);
+  }, [org]);
   const [loading, setLoading] = useState(true);
   const [product, setProduct] = useState<any>(emptyProduct);
   const [editing, setEditing] = useState<OrganizationProduct | null>(null);
@@ -1389,7 +1413,14 @@ export default function OrgAdminProducts() {
     (row) => row.action === "MATCHED",
   ).length;
   const syncSelectedLinks = async () => {
-    if (!posPreview || partialSaving || selectedPartialCount === 0) return;
+    if (
+      removalInFlight.current ||
+      mappingRemoval ||
+      !posPreview ||
+      partialSaving ||
+      selectedPartialCount === 0
+    )
+      return;
     const rowIds = partialSelections.filter((id) => eligiblePartialIds.has(id));
     const key =
       partialIdempotencyKey.current ||
@@ -1474,6 +1505,7 @@ export default function OrgAdminProducts() {
   const loadOperationalCandidateIds = async (
     items: OrganizationProduct[],
     mappingRows = mappings,
+    includeInactive = false,
   ) => {
     const activeIds = new Set(
       integrations
@@ -1502,7 +1534,7 @@ export default function OrgAdminProducts() {
         continue;
       for (const m of mappingRows) {
         if (
-          m.active &&
+          (m.active || includeInactive) &&
           m.productId &&
           m.storeId === storeId &&
           m.integrationConfigurationId === source.integrationConfigurationId &&
@@ -1532,7 +1564,13 @@ export default function OrgAdminProducts() {
     item: OrganizationProduct,
     mappingId?: string,
   ) => {
-    if (!org || refreshInFlight.current) return;
+    if (
+      !org ||
+      refreshInFlight.current ||
+      removalInFlight.current ||
+      mappingRemoval
+    )
+      return;
     const requestOrg = org;
     refreshInFlight.current = true;
     setRefreshingProductId(item.productId);
@@ -1634,7 +1672,7 @@ export default function OrgAdminProducts() {
         throw new Error("Could not load complete product details.");
       const product = items.data.find((p) => p.productId === item.productId);
       const productLinks = links.data.filter(
-        (m) => m.productId === item.productId && m.active,
+        (m) => m.productId === item.productId,
       );
       let verified = false;
       let verifiedLinks = productLinks;
@@ -1642,6 +1680,7 @@ export default function OrgAdminProducts() {
         const { operationalMappingIds } = await loadOperationalCandidateIds(
           items.data,
           links.data,
+          true, // Show inactive Store mappings for maintenance, not for eligibility.
         );
         verifiedLinks = productLinks.filter((m) =>
           operationalMappingIds.has(m.mappingId),
@@ -2276,6 +2315,7 @@ export default function OrgAdminProducts() {
     }
   };
   const syncBulkSelected = async () => {
+    if (removalInFlight.current || mappingRemoval) return;
     if (bulkInFlight.current || !posPreview || bulkSaving) return;
     if (
       !bulkBatch.current &&
@@ -2570,7 +2610,302 @@ export default function OrgAdminProducts() {
     setPreviewListScrolled(false);
     applyIdempotencyKey.current = null;
   };
+  // Removal is independent of catalogue Apply. A current mapping identity,
+  // explicit confirmation and the existing server-side guards are required.
+  const removalMutationBlocked = () =>
+    removalInFlight.current ||
+    refreshInFlight.current ||
+    previewLoading ||
+    applyingPreview ||
+    partialSaving ||
+    bulkSaving ||
+    savingResolution ||
+    bulkRelinkLoading ||
+    Boolean(bulkRelinkContext) ||
+    resolvingMapping ||
+    showApplyConfirmation ||
+    showPartialConfirmation ||
+    Boolean(
+      posPreview &&
+      (applyUncertain ||
+        previewExpired ||
+        partialIdempotencyKey.current ||
+        bulkRetryLocked ||
+        bulkBatch.current),
+    );
+
+  const canRemoveMapping = (link: OrganizationCommerceProductMapping) =>
+    Boolean(
+      link.mappingId &&
+      link.productId &&
+      link.storeId &&
+      link.integrationConfigurationId &&
+      mappingExternalCatalogId(link),
+    );
+
+  const previewMapping = (row: CommerceCatalogSyncPreviewRow) => {
+    if (
+      !row.mappingId ||
+      !posPreview?.storeId ||
+      posPreview.status !== "READY" ||
+      posPreview.organizationId !== org ||
+      !selectedMaintenanceContext?.canSynchronize ||
+      selectedMaintenanceContext.storeId !== posPreview.storeId ||
+      selectedMaintenanceContext.integrationConfigurationId !==
+        posPreview.integrationConfigurationId ||
+      selectedMaintenanceContext.productCatalogId !==
+        posPreview.productCatalogId
+    )
+      return undefined;
+    return mappings.find(
+      (link) =>
+        canRemoveMapping(link) &&
+        link.mappingId === row.mappingId &&
+        link.storeId === posPreview.storeId &&
+        link.integrationConfigurationId ===
+          posPreview.integrationConfigurationId &&
+        mappingExternalCatalogId(link) ===
+          selectedMaintenanceContext.externalCatalogId &&
+        link.externalProductId === row.externalProductId &&
+        (link.externalVariantId ?? null) === (row.externalVariantId ?? null),
+    );
+  };
+
+  const requestMappingRemoval = (
+    link: OrganizationCommerceProductMapping,
+    row?: CommerceCatalogSyncPreviewRow,
+  ) => {
+    if (
+      !org ||
+      removalMutationBlocked() ||
+      mappingRemoval ||
+      !canRemoveMapping(link) ||
+      !link.storeId ||
+      !link.productId
+    )
+      return;
+    const externalCatalogId = mappingExternalCatalogId(link);
+    if (!externalCatalogId) return;
+    const samePreviewScope = Boolean(
+      posPreview &&
+      posPreview.organizationId === org &&
+      posPreview.storeId === link.storeId &&
+      posPreview.integrationConfigurationId ===
+        link.integrationConfigurationId &&
+      selectedMaintenanceContext?.externalCatalogId === externalCatalogId &&
+      selectedMaintenanceContext?.productCatalogId ===
+        posPreview.productCatalogId,
+    );
+    const matchingCatalog = catalogs.find(
+      (c) =>
+        c.organizationId === org &&
+        c.integrationConfigurationId === link.integrationConfigurationId &&
+        c.externalCatalogId === externalCatalogId,
+    );
+    setMappingRemovalError(undefined);
+    setPreviewDetailsRow(null);
+    setMappingRemoval({
+      organizationId: org,
+      mappingId: link.mappingId,
+      productId: link.productId,
+      productName:
+        row?.productName ||
+        link.snapshot?.productName ||
+        dashboardProducts.get(link.productId)?.productName ||
+        link.externalSku ||
+        link.externalProductId,
+      storeId: link.storeId,
+      integrationId: link.integrationConfigurationId,
+      externalCatalogId,
+      productCatalogId:
+        samePreviewScope && posPreview
+          ? posPreview.productCatalogId
+          : matchingCatalog?.productCatalogId || "",
+      externalProductId: link.externalProductId,
+      externalVariantId: link.externalVariantId ?? null,
+      previewId: samePreviewScope ? posPreview?.previewId : undefined,
+      sourceMissing: row?.action === "MISSING",
+    });
+  };
+
+  const renderRemoveMapping = (row: CommerceCatalogSyncPreviewRow) => {
+    const link = previewMapping(row);
+    return link ? (
+      <Button
+        label="Remove mapping"
+        size="sm"
+        variant="outline"
+        disabled={
+          mappingRemovalBusy ||
+          Boolean(mappingRemoval) ||
+          removalMutationBlocked()
+        }
+        onPress={() => requestMappingRemoval(link, row)}
+      />
+    ) : null;
+  };
+
+  // Check the current mapping's exact identity before DELETE. Do not require
+  // the product to be missing: administrators may intentionally unlink it.
+  const verifyMappingForRemoval = async (target: MappingRemovalTarget) => {
+    if (refreshOrg.current !== target.organizationId)
+      throw new Error("Organization changed. Open the product again.");
+    const links = await organizationProductApi.mappings(target.organizationId);
+    if (!links.success)
+      throw new Error(
+        links.error?.message || "Unable to verify the current mapping.",
+      );
+    const link = links.data.find((m) => m.mappingId === target.mappingId);
+    if (
+      !link ||
+      link.productId !== target.productId ||
+      link.storeId !== target.storeId ||
+      link.integrationConfigurationId !== target.integrationId ||
+      mappingExternalCatalogId(link) !== target.externalCatalogId ||
+      link.externalProductId !== target.externalProductId ||
+      (link.externalVariantId ?? null) !== target.externalVariantId
+    ) {
+      throw new Error(
+        "The mapping changed or was removed. Refresh and review it again.",
+      );
+    }
+    if (refreshOrg.current !== target.organizationId)
+      throw new Error("Organization changed. Open the product again.");
+  };
+
+  const requestDetailMappingRemoval = (mappingId: string) => {
+    if (!detailData?.verified) return;
+    const link = detailData.links.find((m) => m.mappingId === mappingId);
+    if (link) requestMappingRemoval(link);
+  };
+
+  const confirmMappingRemoval = async () => {
+    const target = mappingRemoval;
+    if (
+      !target ||
+      removalInFlight.current ||
+      refreshOrg.current !== target.organizationId
+    )
+      return;
+    if (
+      target.previewId &&
+      (posPreview?.previewId !== target.previewId ||
+        maintenanceContextKey.current !== selectedMaintenanceContext?.key)
+    ) {
+      setMappingRemovalError(
+        "The synchronization context changed. Generate a fresh preview.",
+      );
+      return;
+    }
+    removalInFlight.current = true;
+    setMappingRemovalBusy(true);
+    setMappingRemovalError(undefined);
+    setError(undefined);
+    setSuccessMessage(undefined);
+    let removed = false;
+    try {
+      await verifyMappingForRemoval(target);
+      if (refreshOrg.current !== target.organizationId) return;
+      const response = await organizationProductApi.deactivateMapping(
+        target.organizationId,
+        target.mappingId,
+      );
+      if (!response.success)
+        throw new Error(
+          response.error?.message ||
+            "Mapping removal was not confirmed. Refresh before retrying.",
+        );
+      if (response.data !== true)
+        throw new Error(
+          "Mapping removal was not confirmed. Refresh before retrying.",
+        );
+      removed = true;
+      if (refreshOrg.current !== target.organizationId) return;
+      const remaining = (links: OrganizationCommerceProductMapping[]) =>
+        links.filter((m) => m.mappingId !== target.mappingId);
+      setMappings(remaining);
+      setDetailData((current) =>
+        current ? { ...current, links: remaining(current.links) } : current,
+      );
+      setDetailMappingId((current) =>
+        current === target.mappingId ? undefined : current,
+      );
+      setProductsRefreshToken((current) => current + 1);
+      setSuccessMessage(
+        `${target.productName}: mapping removed from ${stores.find((s) => s.id === target.storeId)?.name || "the Store"}.`,
+      );
+
+      // The database expires existing previews for this exact POS identity.
+      // Do not keep old row decisions or idempotency keys after removal.
+      if (target.previewId) {
+        setPosPreview(null);
+        setPreviewDetailsRow(null);
+        setShowReviewChanges(false);
+        setShowApplyConfirmation(false);
+        setShowPartialConfirmation(false);
+        setResolvingPreviewRow(null);
+        setPartialSelections([]);
+        setPartialError(undefined);
+        partialIdempotencyKey.current = null;
+        applyIdempotencyKey.current = null;
+        setPreviewLinkNotice(undefined);
+        setBulkSelections({});
+        setBulkCreateIds([]);
+        setBulkReviewConfirmed(false);
+        setPreviewExpired(false);
+        setApplyUncertain(false);
+        setPreviewSearch("");
+        setPreviewAction(target.sourceMissing ? "MISSING" : "CHANGES");
+        const fresh = await organizationProductApi.previewPosCatalog(
+          target.organizationId,
+          target.integrationId,
+          {
+            productCatalogId: target.productCatalogId,
+            storeId: target.storeId,
+          },
+        );
+        if (refreshOrg.current !== target.organizationId) return;
+        if (
+          !fresh.success ||
+          fresh.data.organizationId !== target.organizationId ||
+          fresh.data.storeId !== target.storeId ||
+          fresh.data.integrationConfigurationId !== target.integrationId ||
+          fresh.data.productCatalogId !== target.productCatalogId ||
+          fresh.data.status !== "READY" ||
+          !fresh.data.fullCatalogComplete
+        ) {
+          setError(
+            "Mapping removed. A fresh complete preview could not be loaded; fetch the POS catalog again.",
+          );
+        } else if (
+          maintenanceContextKey.current === selectedMaintenanceContext?.key &&
+          maintenanceStoreId.current === target.storeId
+        ) {
+          setPosPreview(fresh.data);
+        }
+      }
+      // Refresh the organization list and derived counts. The canonical product
+      // and every other mapping remain untouched.
+      if (refreshOrg.current === target.organizationId) await load();
+    } catch (e) {
+      if (refreshOrg.current !== target.organizationId) return;
+      const message =
+        e instanceof Error ? e.message : "Mapping removal was not confirmed.";
+      if (removed) {
+        setError(`Mapping removed. Refresh the catalog: ${message}`);
+      } else {
+        setMappingRemovalError(message);
+      }
+    } finally {
+      if (removed && refreshOrg.current === target.organizationId)
+        setMappingRemoval(null);
+      removalInFlight.current = false;
+      setMappingRemovalBusy(false);
+    }
+  };
+
   const fetchPosPreview = async () => {
+    if (removalInFlight.current || mappingRemoval) return;
     if (
       !catalogId ||
       !selectedMaintenanceContext?.canSynchronize ||
@@ -2612,7 +2947,13 @@ export default function OrgAdminProducts() {
     applyIdempotencyKey.current = null;
   };
   const applyPosPreview = async () => {
-    if (!posPreview || blockingPreviewRows.length > 0) return;
+    if (
+      removalInFlight.current ||
+      mappingRemoval ||
+      !posPreview ||
+      blockingPreviewRows.length > 0
+    )
+      return;
     if (
       !applyUncertain &&
       posPreview.rows.some(
@@ -3196,6 +3537,12 @@ export default function OrgAdminProducts() {
               refreshBusy={Boolean(refreshingProductId)}
               refreshingMappingId={refreshingMappingId}
               refreshSuccess={successMessage}
+              removalBusy={
+                mappingRemovalBusy ||
+                Boolean(mappingRemoval) ||
+                removalMutationBlocked()
+              }
+              onRemoveMapping={requestDetailMappingRemoval}
             />
           );
         })()
@@ -3929,6 +4276,9 @@ export default function OrgAdminProducts() {
                 <Text variant="bodyStrong" style={{ width: 38 }}>
                   Link
                 </Text>
+                <Text variant="bodyStrong" style={{ width: 38 }}>
+                  {" "}
+                </Text>
                 <Text variant="bodyStrong" style={{ width: 28 }}>
                   {" "}
                 </Text>
@@ -4030,6 +4380,30 @@ export default function OrgAdminProducts() {
                           <Text color="primary" style={{ fontSize: 21 }}>
                             ↗
                           </Text>
+                        </Pressable>
+                        <Pressable
+                          accessibilityRole="button"
+                          accessibilityLabel={`Remove mapping for ${mapping.snapshot?.productName || canonical?.productName || mapping.externalSku || "external product"}`}
+                          disabled={
+                            !canRemoveMapping(mapping) ||
+                            mappingRemovalBusy ||
+                            Boolean(mappingRemoval) ||
+                            removalMutationBlocked()
+                          }
+                          onPress={() => requestMappingRemoval(mapping)}
+                          style={{
+                            width: 38,
+                            minHeight: 40,
+                            justifyContent: "center",
+                            alignItems: "center",
+                            opacity: canRemoveMapping(mapping) ? 1 : 0.35,
+                          }}
+                        >
+                          <Ionicons
+                            name="unlink-outline"
+                            size={20}
+                            color={theme.colors.primary}
+                          />
                         </Pressable>
                         <Pressable
                           accessibilityRole="button"
@@ -4244,6 +4618,7 @@ export default function OrgAdminProducts() {
       <Modal
         visible={posPreview !== null && !showBulkMatching}
         onClose={() => {
+          if (removalInFlight.current || mappingRemoval) return;
           setPosPreview(null);
           setShowApplyConfirmation(false);
         }}
@@ -4281,6 +4656,10 @@ export default function OrgAdminProducts() {
               scrollEventThrottle={16}
             >
               <View style={{ gap: theme.spacing.md }}>
+                {successMessage ? (
+                  <Text color="success">{successMessage}</Text>
+                ) : null}
+                {error ? <Text color="danger">{error}</Text> : null}
                 <View style={{ gap: theme.spacing.xs }}>
                   <Text variant="bodyStrong">
                     {activeCatalog?.catalogName ?? posPreview.productCatalogId}
@@ -4725,6 +5104,7 @@ export default function OrgAdminProducts() {
                           Dependent business rules require review.
                         </Text>
                       ) : null}
+                      {renderRemoveMapping(row)}
                       {row.action === "NEW" || row.action === "CONFLICT" ? (
                         <Button
                           label={
@@ -5830,6 +6210,7 @@ export default function OrgAdminProducts() {
             <Text variant="bodyStrong">
               {previewDetailsRow.action} · {previewDetailsRow.productName}
             </Text>
+            {renderRemoveMapping(previewDetailsRow)}
             <Text color="textMuted">
               {previewDetailsRow.action === "NEW"
                 ? "New POS Product. No existing Memgine snapshot is available for comparison."
@@ -6094,6 +6475,7 @@ export default function OrgAdminProducts() {
                         Dependent business-rule warning.
                       </Text>
                     ) : null}
+                    {renderRemoveMapping(row)}
                     {row.action === "NEW" || row.action === "CONFLICT" ? (
                       <Button
                         label={
@@ -6716,6 +7098,66 @@ export default function OrgAdminProducts() {
             </View>
           ) : null}
         </View>
+      </Modal>
+      <Modal
+        visible={mappingRemoval !== null}
+        title="Remove product mapping?"
+        onClose={() => {
+          if (!removalInFlight.current) setMappingRemoval(null);
+        }}
+      >
+        {mappingRemoval ? (
+          <View style={{ gap: theme.spacing.md }}>
+            <Text variant="bodyStrong">{mappingRemoval.productName}</Text>
+            <Text color="textMuted">
+              {stores.find((s) => s.id === mappingRemoval.storeId)?.name ||
+                mappingRemoval.storeId}
+              {" · "}
+              {catalogs.find(
+                (c) => c.productCatalogId === mappingRemoval.productCatalogId,
+              )?.catalogName || mappingRemoval.externalCatalogId}
+            </Text>
+            <Text>
+              Remove only this Store&apos;s POS product link from Memgine. The
+              canonical product, other Store mappings, benefit and offer
+              associations, and historical transactions are retained.
+            </Text>
+            <Text color="warning">
+              If this product is available in the POS catalog, it may appear as
+              an unmapped product in a future synchronization and can be linked
+              again.
+            </Text>
+            <Text color="warning">
+              Pending payments, redemptions or active orders prevent removal.
+              {mappingRemoval.previewId
+                ? " Other uncommitted review choices must be reviewed again after a fresh preview."
+                : ""}
+            </Text>
+            {mappingRemovalError ? (
+              <Text color="danger">{mappingRemovalError}</Text>
+            ) : null}
+            <View
+              style={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                justifyContent: "flex-end",
+                gap: theme.spacing.sm,
+              }}
+            >
+              <Button
+                label="Cancel"
+                variant="outline"
+                disabled={mappingRemovalBusy}
+                onPress={() => setMappingRemoval(null)}
+              />
+              <Button
+                label={mappingRemovalBusy ? "Removing…" : "Remove mapping"}
+                disabled={mappingRemovalBusy}
+                onPress={() => void confirmMappingRemoval()}
+              />
+            </View>
+          </View>
+        ) : null}
       </Modal>
     </ScrollView>
   );

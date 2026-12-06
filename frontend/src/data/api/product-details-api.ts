@@ -5,7 +5,7 @@ export type ProductUsageRecord = { id: string; label: string; detail?: string | 
 export type ProductDetailsRead = {
   usage: Record<ProductUsageKind, { count: number; items: ProductUsageRecord[] }>;
   historyCount: number;
-  history: { id: string; kind: "CREATED" | "RELINK"; storeId: string | null; at: string; oldName: string | null; newName: string }[];
+  history: { id: string; kind: "CREATED" | "LINKED" | "RELINK" | "REMOVED"; storeId: string | null; catalogName?: string | null; at: string; oldName: string | null; newName: string }[];
   previousCount: number;
   previous: { id: string; name: string; sku?: string | null; catalog?: string | null; active: boolean }[];
 };

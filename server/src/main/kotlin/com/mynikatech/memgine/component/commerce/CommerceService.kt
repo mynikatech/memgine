@@ -1228,6 +1228,7 @@ class CommerceService(
         when (postgres?.sqlState) {
             "42501" -> throw ForbiddenException("Organization administration is not permitted")
             "40001" -> throw ConflictException("Commerce configuration changed; refresh and retry")
+            "P3351" -> throw ConflictException("This product mapping has pending transactions, payments or active orders. Complete or resolve them before removing the mapping.")
             "23503", "23505", "22023", "22001", "23514", "22P02" -> throw BadRequestException("Invalid commerce configuration")
             else -> throw error
         }

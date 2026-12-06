@@ -75,6 +75,8 @@ agenthub/agents/youtube/db
 *.deb
 *.dylib
 
+/.local/
+
 # Build caches
 .cache/
 
