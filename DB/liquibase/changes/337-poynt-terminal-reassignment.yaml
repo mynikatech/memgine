@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 337-poynt-terminal-reassignment
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/337-poynt-terminal-reassignment.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

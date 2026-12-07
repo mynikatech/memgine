@@ -77,6 +77,7 @@ export function PoyntStoreTerminalManager({
   const [loadingTerminals, setLoadingTerminals] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [assignmentError, setAssignmentError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const policies = useMemo<PoyntPolicies | null>(() => {
     const item = integrationTypes.find((type) => type.id === integrationTypeId);
@@ -183,6 +184,7 @@ export function PoyntStoreTerminalManager({
     (manualTerminal || !!selectedTerminal) &&
     !saving;
   const resetAssignment = () => {
+    setAssignmentError(null);
     setSelectedPoyntStoreId(
       selectedConfiguration?.poyntStoreId || legacyPoyntStoreId,
     );
@@ -367,17 +369,22 @@ export function PoyntStoreTerminalManager({
     terminalRefreshVersion,
   ]);
   const selectMemgineStore = (storeId: string) => {
-    if (deactivationInFlight.current) return;
+    if (saving || deactivationInFlight.current) return;
     setTerminalFilter("Active");
     setSelectedStoreId(storeId);
     setShowAssignment(false);
     setShowConfigurationDetails(false);
     setError(null);
   };
+  useEffect(() => {
+    setAssignmentError(null);
+  }, [selectedStoreId, selectedPoyntStoreId, selectedTerminalId, terminalRefreshVersion]);
   const save = async () => {
     if (!canSave) return;
     setSaving(true);
     setError(null);
+    setAssignmentError(null);
+    setMessage(null);
     try {
       const result = await organizationPoyntOperationalApi.saveAssignment(
         organizationId,
@@ -388,8 +395,15 @@ export function PoyntStoreTerminalManager({
           terminalId: selectedTerminalId.trim(),
         },
       );
-      if (!result.success) throw new Error(result.error.message);
-      await loadConfigurations();
+      if (!result.success) {
+        const genericFailure = /^(INTERNAL_SERVER_ERROR|DATABASE_ERROR|HTTP_5\d\d)$/.test(result.error.code);
+        setAssignmentError(
+          genericFailure
+            ? "Unable to confirm the terminal assignment. Refresh terminal maintenance before trying again."
+            : result.error.message || "Unable to save the terminal assignment.",
+        );
+        return;
+      }
       setShowAssignment(false);
       setSelectedTerminalId("");
       setTerminalRefreshVersion((version) => version + 1);
@@ -398,12 +412,13 @@ export function PoyntStoreTerminalManager({
           ? "Store setup completed."
           : "Terminal assignment saved.",
       );
-    } catch (saveError) {
-      setError(
-        saveError instanceof Error
-          ? saveError.message
-          : "Unable to save the terminal assignment.",
-      );
+      try {
+        await loadConfigurations();
+      } catch {
+        setError("Terminal assignment saved, but the list could not be refreshed. Close and reopen terminal maintenance.");
+      }
+    } catch {
+      setAssignmentError("Unable to confirm the terminal assignment. Refresh terminal maintenance before trying again.");
     } finally {
       setSaving(false);
     }
@@ -622,6 +637,7 @@ export function PoyntStoreTerminalManager({
         getItemId={(store) => store.id}
         renderItemLabel={(store) => `${store.name} (${store.storeCode})`}
         onChange={selectMemgineStore}
+        disabled={saving}
         placeholder="Select a Memgine Store"
       />
       {loading ? (
@@ -926,7 +942,7 @@ export function PoyntStoreTerminalManager({
               getItemId={(store) => store.id}
               renderItemLabel={(store) => store.name || store.id}
               onChange={setSelectedPoyntStoreId}
-              disabled={!policies?.storeDiscovery}
+              disabled={saving || !policies?.storeDiscovery}
               placeholder="Select a Poynt Store"
             />
           )}
@@ -942,7 +958,7 @@ export function PoyntStoreTerminalManager({
               Available Terminal
             </Text>
             <Pressable
-              disabled={!selectedPoyntStoreId || loadingTerminals}
+              disabled={saving || !selectedPoyntStoreId || loadingTerminals}
               onPress={() =>
                 setTerminalRefreshVersion((version) => version + 1)
               }
@@ -976,7 +992,7 @@ export function PoyntStoreTerminalManager({
               }
               renderItemDisabledReason={terminalUnavailableReason}
               onChange={setSelectedTerminalId}
-              disabled={!selectedPoyntStoreId || loadingTerminals}
+              disabled={saving || !selectedPoyntStoreId || loadingTerminals}
               placeholder={
                 loadingTerminals ? "Loading terminals…" : "Select a terminal"
               }
@@ -1023,6 +1039,15 @@ export function PoyntStoreTerminalManager({
               </Text>
             ) : null}
           </View>
+          {assignmentError ? (
+            <View
+              accessibilityRole="alert"
+              style={[styles.catalog, { borderWidth: 1, borderColor: theme.colors.border }]}
+            >
+              <Text variant="body" color="danger">Unable to assign terminal</Text>
+              <Text variant="bodySmall" color="danger">{assignmentError}</Text>
+            </View>
+          ) : null}
           <Pressable
             disabled={!canSave}
             onPress={() => void save()}
@@ -1043,6 +1068,7 @@ export function PoyntStoreTerminalManager({
             </Text>
           </Pressable>
           <Pressable
+            disabled={saving}
             onPress={() => {
               setShowAssignment(false);
               resetAssignment();
@@ -1122,7 +1148,7 @@ export function PoyntStoreTerminalManager({
         </View>
       </Modal>
       <Pressable
-        disabled={deactivating}
+        disabled={deactivating || saving}
         onPress={onClose}
         style={styles.cancel}
       >

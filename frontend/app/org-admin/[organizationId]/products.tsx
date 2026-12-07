@@ -20,6 +20,7 @@ import {
   Text,
 } from "@/src/ui";
 import { useBusiness, useTheme } from "@/src/providers";
+import { getEntityStatusSnapshot } from "@/src/core/services/entity-status-snapshot";
 import type { IntegrationConfiguration, Store } from "@/src/core";
 import { apis } from "@/src/data/data-registry";
 import { APP_ROUTES } from "@/src/constants/navigation";
@@ -36,6 +37,7 @@ import {
 import { ProductMatchingReview } from "@/src/ui/admin/ProductMatchingReview";
 import ProductDetailsDashboard from "@/src/ui/admin/ProductDetailsDashboard";
 import BulkProductRelink from "@/src/ui/admin/BulkProductRelink";
+import CatalogLifecyclePanel from "@/src/ui/admin/CatalogLifecyclePanel";
 import { classifyProductMatch } from "@/src/ui/admin/product-link-matching";
 import { reviewedCatalogApply } from "@/src/data/api/commerce-manual-relink-api";
 
@@ -147,6 +149,22 @@ const productImportColumnWidths = [
 function string(value: unknown): string {
   return value == null ? "" : String(value).trim();
 }
+// StoreApi normalizes storeStatusId to the underlying reference Status ID.
+// Unknown or disabled statuses are not operational.
+function isActiveProductStore(store: Store): boolean {
+  if (store.isDeleted) return false;
+  try {
+    return getEntityStatusSnapshot().statuses.some(
+      (status) =>
+        status.id === store.storeStatusId &&
+        status.isActive &&
+        status.statusName.trim().toLowerCase() === "active",
+    );
+  } catch {
+    return false;
+  }
+}
+
 function moneyToMinor(value: unknown): number {
   const amount = Number(String(value ?? "").replace(/[$,]/g, ""));
   return Number.isFinite(amount) ? Math.round(amount * 100) : NaN;
@@ -275,7 +293,6 @@ export default function OrgAdminProducts() {
   const [mappingDashboardError, setMappingDashboardError] = useState(false);
   const [syncExpandedRow, setSyncExpandedRow] = useState("");
   const [syncReview, setSyncReview] = useState(false);
-  const [syncAdvanced, setSyncAdvanced] = useState(false);
   const [syncHelp, setSyncHelp] = useState(false);
   const [bulkRelinkLoading, setBulkRelinkLoading] = useState(false);
   const bulkRelinkInFlight = useRef(false);
@@ -440,9 +457,18 @@ export default function OrgAdminProducts() {
     else setMappings(m.data);
     if (!storeResult.success) setError(storeResult.error?.message);
     else {
-      const activeStores = storeResult.data.filter((store) => !store.isDeleted);
-      setStores(activeStores);
-      setSelectedStoreId((current) => current || activeStores[0]?.id || "");
+      // Retain inactive store names for historical evidence, but never select one
+      // as the default operational maintenance store.
+      const retainedStores = storeResult.data.filter(
+        (store) => !store.isDeleted,
+      );
+      const activeStores = retainedStores.filter(isActiveProductStore);
+      setStores(retainedStores);
+      setSelectedStoreId((current) =>
+        activeStores.some((store) => store.id === current)
+          ? current
+          : activeStores[0]?.id || "",
+      );
     }
     setProductsRefreshToken((current) => current + 1);
     setLoading(false);
@@ -570,9 +596,9 @@ export default function OrgAdminProducts() {
         const reason = !externalCatalogId
           ? "This Store configuration has no verified external catalog ID."
           : linkedCatalogs.length > 1
-            ? "More than one canonical catalog has this integration and external catalog identity."
+            ? "More than one Memgine catalog has this integration and external catalog identity."
             : !linkedCatalog
-              ? "No canonical Memgine catalog is linked to this verified external catalog."
+              ? "No Memgine catalog is linked to this verified external catalog."
               : undefined;
         contexts.set(`configured:${pairKey}`, {
           key: `configured:${pairKey}`,
@@ -852,8 +878,8 @@ export default function OrgAdminProducts() {
     ).externalCatalogId?.trim() || null;
 
   // Mapping ownership is scoped by its Store/integration, NOT by the catalog
-  // containing its canonical Product. A relink may intentionally target a
-  // canonical Product from another catalog in the same organization.
+  // containing its Memgine Product. A relink may intentionally target a
+  // Memgine Product from another catalog in the same organization.
   const catalogMappings = useMemo(
     () =>
       mappings.filter(
@@ -873,8 +899,8 @@ export default function OrgAdminProducts() {
       selectedMaintenanceContext?.externalCatalogId,
     ],
   );
-  // Canonical Product identity belongs to the organization, NOT the Store's
-  // catalog. Show each distinct linked canonical ID for this Store even when
+  // Memgine Product identity belongs to the organization, NOT the Store's
+  // catalog. Show each distinct linked Memgine ID for this Store even when
   // product.product_catalog_id points to a different historical catalog.
   const storeProducts = useMemo<OrganizationProduct[]>(() => {
     const byId = new Map<string, OrganizationProduct>();
@@ -1181,7 +1207,7 @@ export default function OrgAdminProducts() {
       ),
     [products, org],
   );
-  // Resolve the external Poynt catalog, not the canonical Product's catalog.
+  // Resolve the external Poynt catalog, not the Memgine Product's catalog.
   const externalCatalogLabel = (
     mapping: OrganizationCommerceProductMapping,
   ): string => {
@@ -1225,6 +1251,7 @@ export default function OrgAdminProducts() {
       }
     >();
     if (!dashboardReady || !mappingDashboard) return result;
+    const eligibleMappingIds = new Set(mappingDashboard.links.map((link) => link.mappingId));
     const byProduct = new Map<string, OrganizationCommerceProductMapping[]>();
     for (const l of mappingDashboard.links)
       if (l.productId) {
@@ -1252,7 +1279,7 @@ export default function OrgAdminProducts() {
         byProduct.has(p.productId),
     );
     for (const m of catalogMappings) {
-      if (!m.active || !m.productId) continue;
+      if (!eligibleMappingIds.has(m.mappingId) || !m.productId) continue;
       const shared =
         new Set((byProduct.get(m.productId) || []).map((l) => l.storeId)).size >
         1;
@@ -1267,6 +1294,7 @@ export default function OrgAdminProducts() {
                 dashboardProducts.get(m.productId!)?.productName ||
                 "",
               sku: m.snapshot?.externalSku || m.externalSku,
+              shortCode: m.snapshot?.shortCode,
               categories: (m.snapshot?.externalCategories || []).map(
                 (c) => c.categoryName || "",
               ),
@@ -1284,6 +1312,7 @@ export default function OrgAdminProducts() {
                   (l) => l.snapshot?.externalSku || l.externalSku || "",
                 ),
               ],
+              shortCodes: [product.shortCode || "", ...links.map(l => l.snapshot?.shortCode || "")],
               categories: [
                 product.categoryName || "",
                 ...links.flatMap((l) =>
@@ -1499,63 +1528,39 @@ export default function OrgAdminProducts() {
     Object.prototype.hasOwnProperty.call(posPreview.summary, action)
       ? posPreview.summary[action]
       : "—";
-  // Cross-store matching is allowed only for products with a mapping to an
-  // assigned ACTIVE integration/catalog, or an active standalone manual catalog.
-  // Historical canonical ownership alone does not determine availability.
   const loadOperationalCandidateIds = async (
     items: OrganizationProduct[],
-    mappingRows = mappings,
-    includeInactive = false,
+    mappingRows: OrganizationCommerceProductMapping[],
+    integrationId?: string,
   ) => {
-    const activeIds = new Set(
-      integrations
-        .filter(
-          (i) => !i.isDeleted && i.integrationStatusId === "status-active",
-        )
-        .map((i) => i.id),
+    // Matching always supplies a selected integration. Maintenance views may
+    // combine results, with each request still scoped to one integration.
+    const scopes = integrationId
+      ? [integrationId]
+      : [...new Set(mappingRows.map((mapping) => mapping.integrationConfigurationId))];
+    const results = await Promise.all(
+      scopes.map((scope) => organizationProductApi.operationalMappingIds(org, scope)),
     );
-    const sources = await Promise.all(
-      stores.map(async (store) => ({
-        storeId: store.id,
-        result: await catalogSourceApi.get(org, store.id),
-      })),
-    );
-    if (sources.some(({ result }) => !result.success))
-      throw new Error(
-        "Unable to verify all Store catalog sources. Refresh before selecting existing products.",
-      );
-    const operationalIds = new Set<string>();
     const operationalMappingIds = new Set<string>();
-    const operationalStoreIds = new Map<string, Set<string>>();
-    for (const { storeId, result } of sources) {
-      if (!result.success) continue;
-      const source = result.data.source;
-      if (!source || !activeIds.has(source.integrationConfigurationId))
-        continue;
-      for (const m of mappingRows) {
-        if (
-          (m.active || includeInactive) &&
-          m.productId &&
-          m.storeId === storeId &&
-          m.integrationConfigurationId === source.integrationConfigurationId &&
-          mappingExternalCatalogId(m) === source.catalogId
-        ) {
-          operationalIds.add(m.productId);
-          operationalMappingIds.add(m.mappingId);
-          const productStores =
-            operationalStoreIds.get(m.productId) ?? new Set<string>();
-          productStores.add(storeId);
-          operationalStoreIds.set(m.productId, productStores);
-        }
-      }
+    for (const result of results) {
+      if (!result.success) throw new Error(result.error.message);
+      for (const id of result.data) operationalMappingIds.add(id);
     }
-    const manualIds = new Set(
-      catalogs
-        .filter((c) => c.active && !c.integrationConfigurationId)
-        .map((c) => c.productCatalogId),
+    const operationalIds = new Set<string>();
+    const operationalStoreIds = new Map<string, Set<string>>();
+    for (const mapping of mappingRows) {
+      if (!operationalMappingIds.has(mapping.mappingId) || !mapping.productId || !mapping.storeId) continue;
+      operationalIds.add(mapping.productId);
+      const productStores = operationalStoreIds.get(mapping.productId) ?? new Set<string>();
+      productStores.add(mapping.storeId);
+      operationalStoreIds.set(mapping.productId, productStores);
+    }
+    const manualCatalogIds = new Set(
+      catalogs.filter((catalog) => catalog.active && !catalog.integrationConfigurationId)
+        .map((catalog) => catalog.productCatalogId),
     );
     for (const item of items) {
-      if (item.productCatalogId && manualIds.has(item.productCatalogId))
+      if (item.active && item.productCatalogId && manualCatalogIds.has(item.productCatalogId))
         operationalIds.add(item.productId);
     }
     return { operationalIds, operationalStoreIds, operationalMappingIds };
@@ -1680,7 +1685,6 @@ export default function OrgAdminProducts() {
         const { operationalMappingIds } = await loadOperationalCandidateIds(
           items.data,
           links.data,
-          true, // Show inactive Store mappings for maintenance, not for eligibility.
         );
         verifiedLinks = productLinks.filter((m) =>
           operationalMappingIds.has(m.mappingId),
@@ -1696,7 +1700,7 @@ export default function OrgAdminProducts() {
           verified,
           error: product
             ? undefined
-            : "Canonical product information unavailable.",
+            : "Memgine product information unavailable.",
         });
     } catch (e) {
       if (detailRequest.current === request)
@@ -1713,10 +1717,12 @@ export default function OrgAdminProducts() {
       activeSection !== "MAPPINGS" ||
       !org ||
       !selectedStoreId ||
-      !selectedMaintenanceContext?.key
+      !selectedMaintenanceContext?.key ||
+      !selectedMaintenanceContext.integrationConfigurationId
     )
       return;
     let cancelled = false;
+    const integrationId = selectedMaintenanceContext.integrationConfigurationId;
     const scopeKey = `${org}:${selectedStoreId}:${selectedMaintenanceContext.key}:${productsRefreshToken}`;
     setMappingDashboard(null);
     setMappingDashboardError(false);
@@ -1732,6 +1738,7 @@ export default function OrgAdminProducts() {
         const { operationalMappingIds } = await loadOperationalCandidateIds(
           items.data,
           links.data,
+          integrationId,
         );
         if (!cancelled)
           setMappingDashboard({
@@ -1810,7 +1817,7 @@ export default function OrgAdminProducts() {
           mappingResponse.error?.message || "Unable to load product links.",
         );
       const { operationalIds, operationalStoreIds, operationalMappingIds } =
-        await loadOperationalCandidateIds(response.data, mappingResponse.data);
+        await loadOperationalCandidateIds(response.data, mappingResponse.data, scope.integrationConfigurationId);
       if (maintenanceContextKey.current !== requestedContext)
         throw new Error("Store selection changed. Open bulk relinking again.");
       const activeCatalogIds = new Set(
@@ -1834,6 +1841,7 @@ export default function OrgAdminProducts() {
         ),
         sourceMappings: mappingResponse.data.filter(
           (m) =>
+            operationalMappingIds.has(m.mappingId) &&
             m.storeId === scope.storeId &&
             m.integrationConfigurationId === scope.integrationConfigurationId &&
             mappingExternalCatalogId(m) === scope.externalCatalogId,
@@ -1853,7 +1861,7 @@ export default function OrgAdminProducts() {
     }
   };
   const openPreviewResolution = async (row: CommerceCatalogSyncPreviewRow) => {
-    if (row.action !== "NEW" && row.action !== "CONFLICT") return;
+    if (!posPreview || (row.action !== "NEW" && row.action !== "CONFLICT")) return;
     setResolvingPreviewRow(row);
     setSelectedCanonicalProductId("");
     setPreviewCandidateSearch(row.productName);
@@ -1869,7 +1877,9 @@ export default function OrgAdminProducts() {
           result.error?.message ??
             "Could not retrieve existing Memgine Products.",
         );
-      const { operationalIds } = await loadOperationalCandidateIds(result.data);
+      const links = await organizationProductApi.mappings(org);
+      if (!links.success) throw new Error(links.error.message);
+      const { operationalIds } = await loadOperationalCandidateIds(result.data, links.data, posPreview.integrationConfigurationId);
       setPreviewOperationalProductIds(operationalIds);
       setPreviewCandidates(result.data);
     } catch (err) {
@@ -1966,6 +1976,7 @@ export default function OrgAdminProducts() {
             product.productName,
             product.productCode,
             product.sku,
+            product.shortCode,
             product.catalogName,
           ].some((value) => value?.toLocaleLowerCase().includes(term))),
     );
@@ -2022,6 +2033,7 @@ export default function OrgAdminProducts() {
             {
               name: row.productName,
               sku: row.externalSku,
+              shortCode: row.shortCode ?? row.proposedAttributes?.shortCode,
               categories: (row.externalCategories || []).map(
                 (c) => c.categoryName || "",
               ),
@@ -2039,6 +2051,7 @@ export default function OrgAdminProducts() {
                   (l) => l.snapshot?.externalSku || l.externalSku || "",
                 ),
               ],
+              shortCodes: [product.shortCode || "", ...links.map(l => l.snapshot?.shortCode || "")],
               categories: [
                 product.categoryName || "",
                 ...links.flatMap((l) =>
@@ -2104,7 +2117,7 @@ export default function OrgAdminProducts() {
     return candidates.length ? " · No operational POS store link" : "";
   };
   // W230-D: candidate categories belong to the external Store snapshot, not
-  // necessarily the canonical Product (whose POS-managed category may be NULL).
+  // necessarily the Memgine Product (whose POS-managed category may be NULL).
   const candidateExternalLinks = (productId: string) =>
     bulkEvidenceMappings.filter(
       (mapping) => mapping.active && mapping.productId === productId,
@@ -2123,9 +2136,16 @@ export default function OrgAdminProducts() {
           .join(", ")
       : "Uncategorized";
   };
-  const candidateStoreLabel = (mapping: OrganizationCommerceProductMapping) =>
-    stores.find((store) => store.id === mapping.storeId)?.name ||
-    (mapping.storeId ? "Store name unavailable" : "Organization-wide link");
+  const candidateStoreLabel = (mapping: OrganizationCommerceProductMapping) => {
+    const store = stores.find((item) => item.id === mapping.storeId);
+    if (!store)
+      return mapping.storeId
+        ? "Store name unavailable"
+        : "Organization-wide link";
+    return isActiveProductStore(store)
+      ? store.name
+      : `${store.name} (inactive store)`;
+  };
   const bulkSelectedEntries = useMemo(
     () =>
       bulkMatchSuggestions.flatMap(({ row }) => {
@@ -2230,6 +2250,7 @@ export default function OrgAdminProducts() {
     posPreview?.fullCatalogComplete &&
     posPreview.status === "READY" &&
     !previewExpired &&
+    blockingPreviewRows.length === 0 &&
     bulkCount > 0 &&
     bulkCount <= 500,
   );
@@ -2239,6 +2260,24 @@ export default function OrgAdminProducts() {
     setBulkSelections((old) => ({ ...old, [id]: productId }));
   };
   const bulkCreate = (ids: string[]) => {
+    if (
+      !bulkCandidatesReady ||
+      bulkSaving ||
+      bulkRetryLocked ||
+      bulkInFlight.current
+    )
+      return;
+    const eligible = new Set(newPreviewRows.map((row) => row.rowId));
+    ids = [...new Set(ids)].filter((id) => eligible.has(id));
+    if (!ids.length) return;
+    const nextIds = new Set([...bulkSelectedRowIds, ...ids]);
+    if (nextIds.size > 500) {
+      setBulkError(
+        "Select at most 500 products per batch. Clear some selections first.",
+      );
+      return;
+    }
+    setBulkError(undefined);
     setBulkReviewConfirmed(false);
     setBulkSelections((old) => {
       const next = { ...old };
@@ -2276,7 +2315,6 @@ export default function OrgAdminProducts() {
     setBulkOperationalStoreIds(new Map());
     setSyncReview(false);
     setSyncExpandedRow("");
-    setSyncAdvanced(false);
     setSyncHelp(false);
     setShowBulkMatching(true);
     setBulkCandidatesLoading(true);
@@ -2291,7 +2329,7 @@ export default function OrgAdminProducts() {
         if (!freshMappings.success)
           throw new Error("Unable to verify product links.");
         const { operationalIds, operationalStoreIds, operationalMappingIds } =
-          await loadOperationalCandidateIds(response.data, freshMappings.data);
+          await loadOperationalCandidateIds(response.data, freshMappings.data, posPreview.integrationConfigurationId);
         setBulkEvidenceMappings(
           freshMappings.data.filter(
             (m) =>
@@ -2463,7 +2501,7 @@ export default function OrgAdminProducts() {
     );
     if (!result.success) {
       setError(
-        result.error?.message ?? "Unable to load category correspondences.",
+        result.error?.message ?? "Unable to load category mappings.",
       );
       return;
     }
@@ -2505,14 +2543,14 @@ export default function OrgAdminProducts() {
     setSavingCategoryCorrespondence(false);
     if (!result.success) {
       setError(
-        result.error?.message ?? "Unable to save category correspondence.",
+        result.error?.message ?? "Unable to save category mapping.",
       );
       return;
     }
     await loadCategoryCorrespondences();
     setPosPreview(null);
     setSuccessMessage(
-      "Category correspondence saved. Generate a fresh preview before applying synchronization.",
+      "Category mapping saved. Generate a fresh preview before applying synchronization.",
     );
   };
   const deactivateCategoryCorrespondence = async (
@@ -2527,7 +2565,7 @@ export default function OrgAdminProducts() {
     if (!result.success) {
       setError(
         result.error?.message ??
-          "Unable to deactivate category correspondence.",
+          "Unable to remove category mapping.",
       );
       return;
     }
@@ -2535,7 +2573,7 @@ export default function OrgAdminProducts() {
     setPosPreview(null);
     setCorrespondenceToDeactivate(null);
     setSuccessMessage(
-      "Category correspondence deactivated. Generate a fresh preview before applying synchronization.",
+      "Category mapping removed. Generate a fresh preview before applying synchronization.",
     );
   };
   const resolvePreviewRow = async () => {
@@ -2884,7 +2922,7 @@ export default function OrgAdminProducts() {
           setPosPreview(fresh.data);
         }
       }
-      // Refresh the organization list and derived counts. The canonical product
+      // Refresh the organization list and derived counts. The Memgine product
       // and every other mapping remain untouched.
       if (refreshOrg.current === target.organizationId) await load();
     } catch (e) {
@@ -3551,15 +3589,24 @@ export default function OrgAdminProducts() {
           <View style={{ gap: theme.spacing.xs }}>
             <Text variant="h1">Products & Catalogs</Text>
             <Text color="textMuted">
-              View and maintain configured catalogs by Store. Changing this
-              maintenance context never changes the operational Product Catalog
-              selection in Integrations.
+              View and maintain configured catalogs by Store. Use Manage POS Catalogs to change an operational Store association after reviewing its impact.
             </Text>
           </View>
           {error ? <Text color="danger">{error}</Text> : null}
           {successMessage ? (
             <Text color="success">{successMessage}</Text>
           ) : null}
+          <CatalogLifecyclePanel
+            organizationId={org}
+            storeId={selectedStoreId}
+            catalogs={catalogs}
+            integrations={integrations.filter(i => !i.isDeleted && i.provider.trim().toUpperCase() === "POYNT").map(i => ({ id: i.id, name: i.integrationName, active: i.integrationStatusId === "status-active" }))}
+            selectedIntegrationId={runtimeCatalogIntegrationId}
+            selectedCatalogId={runtimeCatalogIntegrationId && runtimeExternalCatalogId ? catalogs.find(c => c.integrationConfigurationId === runtimeCatalogIntegrationId && c.externalCatalogId === runtimeExternalCatalogId)?.productCatalogId : null}
+            storeName={id => stores.find(s => s.id === id)?.name ?? id}
+            disabled={loading || maintenanceLoading || !!posPreview || showPosSync || showBulkMatching || !!bulkRelinkContext || !!mappingRemoval || applyingPreview || bulkSaving || partialSaving}
+            onChanged={async () => { setPosPreview(null); setShowPosSync(false); await load(); }}
+          />
           <View
             style={{
               gap: theme.spacing.sm,
@@ -4534,7 +4581,7 @@ export default function OrgAdminProducts() {
           <Text variant="bodyStrong">Synchronization</Text>
           <Text color="textMuted">
             Preview and apply are locked to the selected Store, integration, and
-            canonical catalog. Opening this section does not fetch or apply
+            Memgine catalog. Opening this section does not fetch or apply
             changes.
           </Text>
           <Button
@@ -4554,7 +4601,7 @@ export default function OrgAdminProducts() {
           {!selectedMaintenanceContext?.canSynchronize ? (
             <Text color="textMuted">
               Synchronization is unavailable until this Store configuration has
-              one verified external catalog and an exact canonical catalog
+              one verified external catalog and an exact Memgine catalog
               association.
             </Text>
           ) : null}
@@ -4569,11 +4616,11 @@ export default function OrgAdminProducts() {
         <View style={{ gap: theme.spacing.md }}>
           <Text color="textMuted">
             Fetch a read-only preview from a POS integration. The selected
-            canonical catalog remains the destination; membership and
+            Memgine catalog remains the destination; membership and
             subscription products are never imported here.
           </Text>
           <View style={{ gap: theme.spacing.xs }}>
-            <Text variant="bodyStrong">Canonical catalog</Text>
+            <Text variant="bodyStrong">Memgine catalog</Text>
             <Text>{activeCatalog?.catalogName ?? "No catalog selected"}</Text>
           </View>
           <View style={{ gap: theme.spacing.sm }}>
@@ -4768,7 +4815,7 @@ export default function OrgAdminProducts() {
                     }}
                   >
                     <Button
-                      label="Category correspondences"
+                      label="Category Mapping (optional)"
                       variant="outline"
                       onPress={() => void openCategoryCorrespondences()}
                     />
@@ -4781,7 +4828,7 @@ export default function OrgAdminProducts() {
                       }}
                     />
                     <Button
-                      label="Review / Select POS Products"
+                      label="Link Existing / Create New Products"
                       variant="outline"
                       disabled={previewExpired || newPreviewRows.length === 0}
                       onPress={() => void openBulkMatching()}
@@ -4801,11 +4848,12 @@ export default function OrgAdminProducts() {
                       }}
                     >
                       <Text color="warning" variant="bodyStrong">
-                        Review new products before syncing.
+                        Choose how to synchronize new POS products.
                       </Text>
                       <Text>
-                        Link products already available in another store. Create
-                        new only for products you want to keep separate.
+                        Link to existing Memgine products to preserve their
+                        benefits and offers, or explicitly approve new product
+                        creation in bulk.
                       </Text>
                     </View>
                   ) : null}
@@ -4813,7 +4861,7 @@ export default function OrgAdminProducts() {
                     <Text color="success">{previewLinkNotice}</Text>
                   ) : null}
                   <Text variant="bodyStrong">
-                    Create New:{" "}
+                    Awaiting link / create decision:{" "}
                     {posPreview?.rows.filter((row) => row.action === "NEW")
                       .length ?? 0}
                     {" · "}Link Existing:{" "}
@@ -4908,7 +4956,7 @@ export default function OrgAdminProducts() {
                     label="Search preview"
                     value={previewSearch}
                     onChangeText={setPreviewSearch}
-                    placeholder="Name, SKU, external ID, canonical ID, reason"
+                    placeholder="Name, SKU, external ID, Memgine ID, reason"
                   />
                   {/* W229: Status overview keeps hidden rows discoverable. */}
                   <View
@@ -5179,12 +5227,12 @@ export default function OrgAdminProducts() {
       <Modal
         visible={showCategoryCorrespondences}
         onClose={() => setShowCategoryCorrespondences(false)}
-        title="Verified Poynt category correspondences"
+        title="Category Mapping"
         scrollable
       >
         <View style={{ gap: theme.spacing.md }}>
           <Text color="textMuted">
-            Approve each correspondence explicitly. Category names are
+            Approve each category mapping explicitly. Category names are
             informational; the saved IDs control reconciliation. Saving or
             deactivating one invalidates the current preview.
           </Text>
@@ -5258,7 +5306,7 @@ export default function OrgAdminProducts() {
                 <Text color={existing ? "text" : "textMuted"}>
                   {existing
                     ? `Approved → ${canonical?.name ?? "Category name unavailable"}`
-                    : "No approved correspondence"}
+                    : "No approved category mapping"}
                 </Text>
                 {existing ? (
                   <Button
@@ -5287,7 +5335,7 @@ export default function OrgAdminProducts() {
               }}
             >
               <Text variant="bodyStrong">
-                Approve correspondence for{" "}
+                Map POS category{" "}
                 {selectedExternalCategory.categoryName ??
                   selectedExternalCategory.externalCategoryId}
               </Text>
@@ -5318,7 +5366,7 @@ export default function OrgAdminProducts() {
                 label={
                   savingCategoryCorrespondence
                     ? "Saving…"
-                    : "Confirm verified correspondence"
+                    : "Confirm category mapping"
                 }
                 disabled={
                   !selectedCanonicalCategoryId || savingCategoryCorrespondence
@@ -5353,11 +5401,11 @@ export default function OrgAdminProducts() {
       <Modal
         visible={correspondenceToDeactivate !== null}
         onClose={() => setCorrespondenceToDeactivate(null)}
-        title="Deactivate category correspondence"
+        title="Remove category mapping"
       >
         <View style={{ gap: theme.spacing.md }}>
           <Text>
-            Deactivate this approved correspondence? It will not change products
+            Remove this approved category mapping? It will not change products
             or mappings, but a fresh preview is required.
           </Text>
           <View style={{ flexDirection: "row", gap: theme.spacing.sm }}>
@@ -5610,13 +5658,29 @@ export default function OrgAdminProducts() {
               ))}
           </ProductMatchingReview>
         ) : (
-          <View
-            style={{
-              maxHeight: viewportHeight * 0.85,
-              flexShrink: 1,
-              minHeight: 0,
-              gap: theme.spacing.sm,
-            }}
+          <ProductMatchingReview
+            height={viewportHeight}
+            footer={
+              <>
+                <Text variant="bodyStrong">
+                  {bulkSelectedEntries.length} link · {bulkNewIds.length} create
+                  · {newPreviewRows.length - bulkCount} not selected
+                </Text>
+                <Button
+                  label={`Review ${bulkCount} Selected Products`}
+                  disabled={
+                    !bulkCanSync ||
+                    bulkCandidatesLoading ||
+                    bulkSaving ||
+                    blockingPreviewRows.length > 0
+                  }
+                  onPress={() => {
+                    setBulkReviewConfirmed(false);
+                    setSyncReview(true);
+                  }}
+                />
+              </>
+            }
           >
             <Text color="textMuted">
               {stores.find((s) => s.id === selectedSyncStoreId)?.name ||
@@ -5639,10 +5703,81 @@ export default function OrgAdminProducts() {
               <Text>Finding existing products…</Text>
             ) : null}
             {bulkError ? <Text color="danger">{bulkError}</Text> : null}
+            <View
+              style={{
+                gap: theme.spacing.xs,
+                padding: theme.spacing.sm,
+                borderWidth: 1,
+                borderColor: theme.colors.border,
+                borderRadius: theme.radius.md,
+              }}
+            >
+              <Text variant="bodyStrong">Create new Memgine products</Text>
+              <Text color="textMuted">
+                You can create separate products even when possible matches
+                exist. This does not transfer existing benefits or offers.
+                Nothing is saved until final approval.
+              </Text>
+              <View
+                style={{
+                  flexDirection: "row",
+                  flexWrap: "wrap",
+                  gap: theme.spacing.sm,
+                }}
+              >
+                <Button
+                  label={`Select all ${newPreviewRows.length} as new`}
+                  variant="outline"
+                  disabled={
+                    !bulkCandidatesReady ||
+                    bulkCandidatesLoading ||
+                    newPreviewRows.length === 0 ||
+                    newPreviewRows.length > 500 ||
+                    bulkSaving
+                  }
+                  onPress={() =>
+                    bulkCreate(newPreviewRows.map((row) => row.rowId))
+                  }
+                />
+                <Button
+                  label="Select filtered as new"
+                  variant="outline"
+                  disabled={
+                    !bulkCandidatesReady ||
+                    bulkCandidatesLoading ||
+                    !bulkVisibleRows.length ||
+                    bulkVisibleRows.length > 500 ||
+                    bulkSaving
+                  }
+                  onPress={() =>
+                    bulkCreate(bulkVisibleRows.map(({ row }) => row.rowId))
+                  }
+                />
+                {bulkError && !bulkCandidatesReady && !bulkCandidatesLoading ? (
+                  <Button
+                    label="Retry matching"
+                    variant="outline"
+                    onPress={() => void openBulkMatching()}
+                  />
+                ) : null}
+              </View>
+              {newPreviewRows.length > 500 ? (
+                <Text color="textMuted">
+                  Use the search or category filters to select at most 500 per
+                  batch.
+                </Text>
+              ) : null}
+              {blockingPreviewRows.length ? (
+                <Text color="danger">
+                  Resolve conflicts and invalid rows in the POS preview before
+                  synchronization.
+                </Text>
+              ) : null}
+            </View>
             <Input
               value={bulkSearch}
               onChangeText={setBulkSearch}
-              placeholder="Search product name, category or SKU"
+              placeholder="Search product name, category, SKU or Short Code"
             />
             <MatchingFilters
               options={[
@@ -5729,12 +5864,6 @@ export default function OrgAdminProducts() {
               >
                 <Text color="primary">ⓘ</Text>
               </Pressable>
-              <Button
-                size="sm"
-                variant="ghost"
-                label="Advanced"
-                onPress={() => setSyncAdvanced((v) => !v)}
-              />
             </View>
             {syncHelp ? (
               <Text color="textMuted">
@@ -5742,24 +5871,22 @@ export default function OrgAdminProducts() {
                 not change your selections. Store prices may differ.
               </Text>
             ) : null}
-            {syncAdvanced ? (
-              <Checkbox
-                value={bulkIncludeLegacy}
-                label="Include legacy / unavailable products in manual search (migration only)"
-                onValueChange={(v) => {
-                  setBulkIncludeLegacy(v);
-                  setBulkReviewConfirmed(false);
-                  if (!v)
-                    setBulkSelections((old) =>
-                      Object.fromEntries(
-                        Object.entries(old).filter(([, id]) =>
-                          bulkOperationalProductIds.has(id),
-                        ),
+            <Checkbox
+              value={bulkIncludeLegacy}
+              label="Include products without an active store mapping"
+              onValueChange={(v) => {
+                setBulkIncludeLegacy(v);
+                setBulkReviewConfirmed(false);
+                if (!v)
+                  setBulkSelections((old) =>
+                    Object.fromEntries(
+                      Object.entries(old).filter(([, id]) =>
+                        bulkOperationalProductIds.has(id),
                       ),
-                    );
-                }}
-              />
-            ) : null}
+                    ),
+                  );
+              }}
+            />
             {bulkHiddenSelectedCount > 0 ? (
               <>
                 <Text color="danger">
@@ -5791,7 +5918,7 @@ export default function OrgAdminProducts() {
             {bulkCount > 500 ? (
               <Text color="danger">Select at most 500 products per batch.</Text>
             ) : null}
-            <MatchingList>
+            <View style={{ gap: theme.spacing.sm }}>
               {bulkCandidatesReady
                 ? [...bulkVisibleRows]
                     .sort((a, b) =>
@@ -5819,6 +5946,7 @@ export default function OrgAdminProducts() {
                                 [
                                   p.productName,
                                   p.sku,
+                                  p.shortCode,
                                   p.catalogName,
                                   p.categoryName,
                                   ...candidateExternalLinks(p.productId).map(
@@ -5839,6 +5967,7 @@ export default function OrgAdminProducts() {
                       const source = {
                         name: row.productName,
                         sku: row.externalSku || "Unavailable",
+                        shortCode: row.shortCode ?? row.proposedAttributes?.shortCode ?? "",
                         category: previewCategoryLabel(row),
                         price: formatMinor(
                           row.unitPriceMinor,
@@ -5867,6 +5996,7 @@ export default function OrgAdminProducts() {
                           link?.externalSku ||
                           product.sku ||
                           "Unavailable",
+                        shortCode: link?.snapshot?.shortCode ?? product.shortCode ?? "",
                         category: link
                           ? candidateCategoryLabel(link)
                           : product.categoryName || "Category unavailable",
@@ -5883,8 +6013,12 @@ export default function OrgAdminProducts() {
                               ),
                         store: link
                           ? candidateStoreLabel(link)
-                          : "No operational store link",
-                        catalog: product.catalogName || "Memgine catalog",
+                          : bulkOperationalProductIds.has(product.productId)
+                            ? "Active manual catalogue"
+                            : "Historical / no operational POS link",
+                        catalog: link
+                          ? externalCatalogLabel(link)
+                          : product.catalogName || "Memgine catalog",
                       });
                       return (
                         <MatchingRow
@@ -5902,6 +6036,8 @@ export default function OrgAdminProducts() {
                             if (picked || isNew) bulkClear(row.rowId);
                             else if (suggested)
                               bulkChoose(row.rowId, suggested.productId);
+                            else if (candidates.length === 0)
+                              bulkCreate([row.rowId]);
                             else setSyncExpandedRow(row.rowId);
                           }}
                           status={
@@ -6047,16 +6183,8 @@ export default function OrgAdminProducts() {
                       );
                     })
                 : null}
-            </MatchingList>
-            <Button
-              label={`Review ${bulkCount} Selected Products`}
-              disabled={!bulkCanSync || bulkCandidatesLoading || bulkSaving}
-              onPress={() => {
-                setBulkReviewConfirmed(false);
-                setSyncReview(true);
-              }}
-            />
-          </View>
+            </View>
+          </ProductMatchingReview>
         )}
       </Modal>
       <Modal
@@ -6090,9 +6218,9 @@ export default function OrgAdminProducts() {
             </Text>
             <Text color="textMuted">
               Search operational Memgine products by default. Selecting a
-              Product assigns this external item to its canonical identity
+              Product assigns this external item to its Memgine identity
               during Apply. No existing Product is merged or deleted. Leave the
-              row NEW to create a new canonical Product instead.
+              row NEW to create a new Memgine Product instead.
             </Text>
             <Input
               label="Search existing Memgine Products"
@@ -6137,7 +6265,7 @@ export default function OrgAdminProducts() {
                   {product.productName}
                 </Text>
                 <Text color="textMuted">
-                  Canonical catalog: {product.catalogName ?? "—"} · Code:{" "}
+                  Memgine catalog: {product.catalogName ?? "—"} · Code:{" "}
                   {product.productCode}
                   {!previewOperationalProductIds.has(product.productId)
                     ? " · Legacy / unavailable"
@@ -6215,7 +6343,7 @@ export default function OrgAdminProducts() {
               {previewDetailsRow.action === "NEW"
                 ? "New POS Product. No existing Memgine snapshot is available for comparison."
                 : previewDetailsRow.action === "MATCHED"
-                  ? "Existing canonical Memgine Product selected for this external Product."
+                  ? "Existing Memgine Product selected for this external Product."
                   : previewDetailsRow.action === "UNCHANGED"
                     ? "Product attributes match the stored snapshot."
                     : previewDetailsRow.action === "UPDATE"
@@ -6313,7 +6441,7 @@ export default function OrgAdminProducts() {
                       ["Poynt Product ID", previewDetailsRow.externalProductId],
                       ["Poynt Variant ID", previewDetailsRow.externalVariantId],
                       [
-                        "Canonical Memgine Product ID",
+                        "Memgine Product ID",
                         previewDetailsRow.canonicalProductId,
                       ],
                       ["Existing mapping ID", previewDetailsRow.mappingId],
@@ -6543,7 +6671,7 @@ export default function OrgAdminProducts() {
       >
         <View style={{ gap: theme.spacing.md }}>
           <Text variant="bodyStrong">
-            Apply this approved preview to the selected canonical catalog?
+            Apply this approved preview to the selected Memgine catalog?
           </Text>
           <Text color="textMuted">
             Apply is all-or-nothing. The server rejects the entire preview if it
@@ -6579,7 +6707,7 @@ export default function OrgAdminProducts() {
               <View style={{ gap: theme.spacing.xs }}>
                 <Text variant="bodyStrong">{mappingProduct.productName}</Text>
                 <Text color="textMuted">
-                  Canonical Product SKU: {mappingProduct.sku || "Not set"}
+                  Memgine Product SKU: {mappingProduct.sku || "Not set"}
                 </Text>
                 <Text color="textMuted">
                   {mappingProduct.integrationName ?? "Integration"} ·
@@ -7119,7 +7247,7 @@ export default function OrgAdminProducts() {
             </Text>
             <Text>
               Remove only this Store&apos;s POS product link from Memgine. The
-              canonical product, other Store mappings, benefit and offer
+              Memgine product, other Store mappings, benefit and offer
               associations, and historical transactions are retained.
             </Text>
             <Text color="warning">

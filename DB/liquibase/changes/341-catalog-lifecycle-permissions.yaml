@@ -1,0 +1,23 @@
+databaseChangeLog:
+  - changeSet:
+      id: 341-catalog-lifecycle-permissions
+      author: mynikatech
+      preConditions:
+        - onFail: HALT
+        - onError: HALT
+        - sqlCheck:
+            expectedResult: "1"
+            sql: >-
+              SELECT CASE WHEN has_table_privilege('${appRole}',
+              '"${schemaName}".commerce_store_catalog_sources', 'SELECT')
+              AND NOT c.relrowsecurity THEN 1 ELSE 0 END
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = '${schemaName}'
+              AND c.relname = 'commerce_store_catalog_sources'
+      changes:
+        - sqlFile:
+            path: ../sql/341-catalog-lifecycle-permissions.sql
+            relativeToChangelogFile: true
+            splitStatements: true
+            stripComments: false

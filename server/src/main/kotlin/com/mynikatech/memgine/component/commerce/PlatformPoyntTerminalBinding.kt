@@ -247,7 +247,30 @@ class OrganizationPoyntTerminalBindingService(
         while (cause != null) {
             if (cause is PSQLException) when (cause.sqlState) {
                 "42501" -> throw ForbiddenException("Poynt terminal binding management is not permitted")
-                "23505", "40001" -> throw ConflictException("Poynt terminal binding conflicts with current configuration")
+                "23505" -> {
+                    val databaseMessage = cause.serverErrorMessage?.message.orEmpty()
+
+                    if (
+                        databaseMessage.startsWith(
+                            "This terminal has an unresolved payment.",
+                            ignoreCase = true
+                        )
+                    ) {
+                        throw ConflictException(
+                            "This terminal has unresolved payments. " +
+                            "Resolve the outstanding transactions before deactivating it."
+                        )
+                    }
+
+                    throw ConflictException(
+                        "Poynt terminal binding conflicts with current configuration"
+                    )
+                }
+
+                "40001" -> throw ConflictException(
+                    "The terminal configuration has changed. " +
+                    "Refresh and try again."
+                )
                 "P0002" -> throw NotFoundException("Poynt terminal binding was not found")
                 "22001", "22023", "23502", "23503", "23514" ->
                     throw BadRequestException("Invalid Poynt terminal binding configuration: ${cause.message}")

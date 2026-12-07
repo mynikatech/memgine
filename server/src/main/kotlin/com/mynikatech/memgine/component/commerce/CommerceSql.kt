@@ -114,6 +114,50 @@ data class CommerceApplicabilityRow(
 )
 
 interface CommerceSql {
+    @SqlQuery("SELECT commerce_preview_catalog_lifecycle(:organizationId, :catalogId, :storeId, :actorUserId)::text")
+    fun previewCatalogLifecycle(
+        @Bind("organizationId") organizationId: String,
+        @Bind("catalogId") catalogId: String,
+        @Bind("storeId") storeId: String?,
+        @Bind("actorUserId") actorUserId: String
+    ): String
+
+    @SqlQuery("SELECT commerce_apply_catalog_lifecycle_reviewed(:organizationId, :catalogId, :storeId, :action, :reviewToken, CAST(:verification AS jsonb), CAST(:decisions AS jsonb), :actorUserId)::text")
+    fun applyCatalogLifecycle(
+        @Bind("organizationId") organizationId: String,
+        @Bind("catalogId") catalogId: String,
+        @Bind("storeId") storeId: String?,
+        @Bind("action") action: String,
+        @Bind("reviewToken") reviewToken: String,
+        @Bind("verification") verification: String?,
+        @Bind("decisions") decisions: String?,
+        @Bind("actorUserId") actorUserId: String
+    ): String
+
+    @SqlQuery("""SELECT COALESCE(jsonb_agg(jsonb_build_object(
+        'actionId', history.lifecycle_action_id, 'catalogId', history.product_catalog_id,
+        'previousCatalogId', history.previous_product_catalog_id, 'storeId', history.store_id,
+        'action', history.action_code, 'actorId', history.actor_id,
+        'recordedAt', history.recorded_at, 'outcome', history.outcome
+    ) ORDER BY history.recorded_at DESC, history.lifecycle_action_id DESC), '[]'::jsonb)::text
+    FROM commerce_get_catalog_lifecycle_history(:organizationId, :catalogId,
+        CAST(:before AS timestamptz), CAST(:beforeId AS uuid), :pageSize, :actorUserId) history""")
+    fun catalogLifecycleHistory(
+        @Bind("organizationId") organizationId: String,
+        @Bind("catalogId") catalogId: String?,
+        @Bind("before") before: String?,
+        @Bind("beforeId") beforeId: String?,
+        @Bind("pageSize") pageSize: Int,
+        @Bind("actorUserId") actorUserId: String
+    ): String
+
+    @SqlQuery("SELECT mapping_id FROM commerce_get_operational_catalog_mappings(:organizationId, :integrationId, :actorUserId)")
+    fun operationalCatalogMappingIds(
+        @Bind("organizationId") organizationId: String,
+        @Bind("integrationId") integrationId: String,
+        @Bind("actorUserId") actorUserId: String
+    ): List<String>
+
     @SqlQuery("""
         SELECT EXISTS(
             SELECT 1

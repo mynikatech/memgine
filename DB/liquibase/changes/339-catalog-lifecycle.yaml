@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 339-catalog-lifecycle
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/339-catalog-lifecycle.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

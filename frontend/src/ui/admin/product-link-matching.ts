@@ -16,10 +16,10 @@ function similarName(a: string, b: string): boolean {
   return prev[b.length] <= 2 && prev[b.length] / Math.max(a.length, b.length) <= 0.15;
 }
 export type SourceProductEvidence = {
-  name: string; sku?: string | null; categories: string[]; hasVariant: boolean; active: boolean;
+  name: string; sku?: string | null; shortCode?: string | null; categories: string[]; hasVariant: boolean; active: boolean;
 };
 export type TargetProductEvidence = {
-  names: string[]; skus: string[]; categories: string[]; hasVariant: boolean;
+  names: string[]; skus: string[]; shortCodes?: string[]; categories: string[]; hasVariant: boolean;
   alreadyLinkedInSourceStore: boolean;
 };
 export function classifyProductMatch(source: SourceProductEvidence, target: TargetProductEvidence) {
@@ -31,8 +31,11 @@ export function classifyProductMatch(source: SourceProductEvidence, target: Targ
   const targetCats = target.categories.map(normalizeMatchValue).filter(Boolean);
   const exactName = Boolean(name) && names.includes(name);
   const sameSku = Boolean(sku) && skus.includes(sku);
+  const shortCode = normalizeMatchValue(source.shortCode);
+  const shortCodes = (target.shortCodes ?? []).map(normalizeMatchValue).filter(Boolean);
+  const sameShortCode = Boolean(shortCode) && shortCodes.includes(shortCode);
   const closeName = names.some(n => similarName(name, n));
-  const relevant = exactName || sameSku || closeName;
+  const relevant = exactName || sameSku || sameShortCode || closeName;
   const categoryMatch = sourceCats.length > 0 && targetCats.some(c => sourceCats.includes(c));
   const categoryConflict = sourceCats.length > 0 && targetCats.length > 0 && !categoryMatch;
   const skuConflict = Boolean(sku) && skus.length > 0 && !sameSku;
@@ -40,5 +43,5 @@ export function classifyProductMatch(source: SourceProductEvidence, target: Targ
   const nameConflict = names.some(n => n !== name);
   const storeCollision = target.alreadyLinkedInSourceStore;
   const reliable = relevant && exactName && !nameConflict && !categoryConflict && !skuConflict && !variantNeedsReview && !storeCollision && (sameSku || categoryMatch) && source.active;
-  return { relevant, reliable, exactName, sameSku, categoryMatch, categoryConflict, skuConflict, variantNeedsReview, nameConflict, storeCollision };
+  return { relevant, reliable, exactName, sameSku, sameShortCode, categoryMatch, categoryConflict, skuConflict, variantNeedsReview, nameConflict, storeCollision };
 }

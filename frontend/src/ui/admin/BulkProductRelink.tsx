@@ -187,7 +187,7 @@ export default function BulkProductRelink(p: Props) {
         .filter(
           (x) =>
             x.productId !== m.productId &&
-            (individualRelink || p.operationalIds.has(x.productId)),
+            p.operationalIds.has(x.productId),
         )
         .flatMap((x) => {
           const links = linksByProduct.get(x.productId) ?? [];
@@ -195,6 +195,7 @@ export default function BulkProductRelink(p: Props) {
             {
               name: productName(m),
               sku: sku(m),
+              shortCode: m.snapshot?.shortCode,
               categories: cats(m),
               hasVariant: !!m.externalVariantId,
               active: m.snapshot?.active !== false,
@@ -205,6 +206,7 @@ export default function BulkProductRelink(p: Props) {
                 ...links.map((l) => l.snapshot?.productName ?? ""),
               ],
               skus: [x.sku ?? "", ...links.map(sku)],
+              shortCodes: [x.shortCode ?? "", ...links.map(l => l.snapshot?.shortCode ?? "")],
               categories: [x.categoryName ?? "", ...links.flatMap(cats)],
               hasVariant: links.some((l) => !!l.externalVariantId),
               alreadyLinkedInSourceStore: links.some(
@@ -724,6 +726,7 @@ export default function BulkProductRelink(p: Props) {
                                       [
                                         x.productName,
                                         x.sku ?? "",
+                                        x.shortCode ?? "",
                                         ...(individualRelink
                                           ? links.map(
                                               (l) =>
@@ -746,6 +749,7 @@ export default function BulkProductRelink(p: Props) {
                           const side = {
                             name: productName(m),
                             sku: sku(m) || "Unavailable",
+                            shortCode: m.snapshot?.shortCode ?? "",
                             category:
                               cats(m).join(", ") || "Category unavailable",
                             price: displayPrice(
@@ -881,7 +885,7 @@ export default function BulkProductRelink(p: Props) {
                                           {x.sku ? ` · ${x.sku}` : ""}
                                         </Text>
                                         <Text color="textMuted">
-                                          Canonical catalog:{" "}
+                                          Memgine catalog:{" "}
                                           {productCatalogName(x)}
                                         </Text>
                                       </>
@@ -896,6 +900,7 @@ export default function BulkProductRelink(p: Props) {
                                               l.snapshot?.productName ||
                                               x.productName,
                                             sku: sku(l) || "Unavailable",
+                                            shortCode: l.snapshot?.shortCode ?? x.shortCode ?? "",
                                             category:
                                               cats(l).join(", ") ||
                                               "Category unavailable",
@@ -917,6 +922,7 @@ export default function BulkProductRelink(p: Props) {
                                         target={{
                                           name: x.productName,
                                           sku: x.sku || "Unavailable",
+                                          shortCode: x.shortCode ?? "",
                                           category:
                                             x.categoryName ||
                                             "Category unavailable",
@@ -988,6 +994,7 @@ export default function BulkProductRelink(p: Props) {
                                   target={{
                                     name: candidate.productName,
                                     sku: candidate.sku || "",
+                                    shortCode: candidate.shortCode ?? "",
                                     category: candidate.categoryName || "",
                                     price: "",
                                     store:

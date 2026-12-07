@@ -172,6 +172,10 @@ class CommerceService(
             .map { snapshotDto(it, categories) }
     }
 
+    fun operationalCatalogMappingIds(organizationId: String, integrationId: String, actorUserId: String): List<String> = translate {
+        sql.operationalCatalogMappingIds(validId(organizationId), validId(integrationId), actorUserId)
+    }
+
     fun mappings(organizationId: String, actorUserId: String): List<CommerceProductMappingDto> = translate {
         val org = validId(organizationId)
         val categories = sql.snapshotCategoryMetadata(org, actorUserId).associateBy { it.snapshotId }
@@ -258,6 +262,45 @@ class CommerceService(
         Json.parseToJsonElement(result).jsonObject
     }
     
+    fun previewCatalogLifecycle(organizationId: String, catalogId: String, storeId: String?, actorUserId: String): kotlinx.serialization.json.JsonObject = translateCatalogLifecycle {
+        Json.parseToJsonElement(sql.previewCatalogLifecycle(validId(organizationId), validId(catalogId), storeId?.let(::validId), actorUserId)).jsonObject
+    }
+
+    // Provider-backed changes have a separate server-side verification path.
+    // Never accept provider evidence or mapping prices supplied by a browser.
+    fun applyCatalogLifecycle(organizationId: String, catalogId: String, request: CatalogLifecycleApplyRequest, actorUserId: String): kotlinx.serialization.json.JsonObject = translateCatalogLifecycle {
+        val action = request.action.trim().uppercase()
+        if (action !in setOf("UNLINK", "ACTIVATE", "DEACTIVATE")) {
+            throw BadRequestException("This operation requires verified POS catalogue review")
+        }
+        if ((action == "UNLINK") != (request.storeId != null)) {
+            throw BadRequestException("Unlink requires a Store; catalogue activation and deactivation affect all Stores")
+        }
+        if (!request.approved || !request.reviewToken.matches(Regex("^[a-f0-9]{64}$"))) {
+            throw BadRequestException("Review the catalogue impact and explicitly confirm the operation")
+        }
+        Json.parseToJsonElement(sql.applyCatalogLifecycle(validId(organizationId), validId(catalogId), request.storeId?.let(::validId), action, request.reviewToken, null, null, actorUserId)).jsonObject
+    }
+
+    fun catalogLifecycleHistory(organizationId: String, catalogId: String?, before: String?, beforeId: String?, actorUserId: String): kotlinx.serialization.json.JsonArray = translate {
+        if ((before == null) != (beforeId == null)) throw BadRequestException("Both history cursor fields are required")
+        Json.parseToJsonElement(sql.catalogLifecycleHistory(validId(organizationId), catalogId?.let(::validId), before, beforeId, 50, actorUserId)) as kotlinx.serialization.json.JsonArray
+    }
+
+    private fun <T> translateCatalogLifecycle(block: () -> T): T = try {
+        block()
+    } catch (error: Exception) {
+        if (error is ApiException) throw error
+        val postgres = generateSequence<Throwable>(error) { it.cause }.filterIsInstance<PSQLException>().firstOrNull()
+        when (postgres?.sqlState) {
+            "55P03", "40P01" -> throw ConflictException("Catalog is busy with another operation. Refresh the impact preview and retry.")
+            "23514" -> throw ConflictException("Pending transactions, orders, redemptions or payments prevent this catalogue change. Review the impact again.")
+            "40001" -> throw ConflictException("Catalogue impact changed. Review a fresh preview.")
+            "P0002" -> throw BadRequestException("Catalogue is unavailable")
+            else -> translate { throw error }
+        }
+    }
+
     fun productDetailsRead(
         organizationId: String,
         productId: String,
@@ -1050,7 +1093,7 @@ class CommerceService(
             val mapping = mappingsById[mappingId]
                 ?: throw BadRequestException("Commerce applicability Product mapping is unavailable")
             if (!mapping.active || mapping.productId.isNullOrBlank()) {
-                throw BadRequestException("Commerce applicability requires an active mapped canonical Product")
+                throw BadRequestException("Commerce applicability requires an active mapped Memgine Product")
             }
             val provider = integrations[mapping.integrationConfigurationId]?.providerCode
                 ?: throw BadRequestException("Commerce applicability integration is unavailable")
@@ -1242,6 +1285,14 @@ class CommerceService(
         val currencyCodes = Regex("^[A-Z]{3}$")
     }
 }
+
+@Serializable
+data class CatalogLifecycleApplyRequest(
+    val action: String,
+    val storeId: String? = null,
+    val reviewToken: String,
+    val approved: Boolean = false
+)
 
 @Serializable
 private data class CommerceAuthoritativeLinePrice(

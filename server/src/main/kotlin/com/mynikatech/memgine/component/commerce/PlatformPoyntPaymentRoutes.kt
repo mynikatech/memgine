@@ -80,8 +80,7 @@ fun Route.platformPoyntPaymentRoutes(
             get("/{integrationId}/apple-pay-registration-test") {
                 call.respond(ApiResponse.success(
                     service.applePayRegistrationDiagnostic(
-                        requiredPoyntId(call.parameters["integrationId"]),
-                        call.authenticatedPrincipal().userId
+                        requiredPoyntId(call.parameters["integrationId"]), call.authenticatedPrincipal().userId
                     ),
                     call.callId
                 ))
@@ -89,8 +88,7 @@ fun Route.platformPoyntPaymentRoutes(
             get("/{integrationId}/apple-pay-domain-association-file") {
                 call.respondText(
                     service.applePayDomainAssociationFile(
-                        requiredPoyntId(call.parameters["integrationId"]),
-                        call.authenticatedPrincipal().userId
+                        requiredPoyntId(call.parameters["integrationId"]), call.authenticatedPrincipal().userId
                     ),
                     ContentType.Text.Plain
                 )
@@ -98,8 +96,7 @@ fun Route.platformPoyntPaymentRoutes(
             get("/{integrationId}/apple-pay-readiness") {
                 call.respond(ApiResponse.success(
                     service.applePayReadiness(
-                        requiredPoyntId(call.parameters["integrationId"]),
-                        call.authenticatedPrincipal().userId
+                        requiredPoyntId(call.parameters["integrationId"]), call.authenticatedPrincipal().userId
                     ),
                     call.callId
                 ))
@@ -107,8 +104,7 @@ fun Route.platformPoyntPaymentRoutes(
             get("/{integrationId}/apple-pay") {
                 call.respond(ApiResponse.success(
                     service.applePayConfiguration(
-                        requiredPoyntId(call.parameters["integrationId"]),
-                        call.authenticatedPrincipal().userId
+                        requiredPoyntId(call.parameters["integrationId"]), call.authenticatedPrincipal().userId
                     ),
                     call.callId
                 ))
@@ -154,8 +150,7 @@ fun Route.platformPoyntPaymentRoutes(
                         requiredPoyntId(call.parameters["integrationId"]),
                         request.confirmed,
                         call.authenticatedPrincipal().userId
-                    ),
-                    call.callId
+                    ), call.callId
                 ))
             }
             put("/{integrationId}/apple-pay/capability") {
@@ -307,6 +302,28 @@ fun Route.organizationPoyntPaymentSummaryRoutes(
                 operationalDiscovery.save(requiredPoyntId(call.parameters["organizationId"]), requiredPoyntId(call.parameters["integrationId"]), call.receive<PoyntStoreTerminalAssignmentWriteDto>(), call.authenticatedPrincipal().userId),
                 call.callId
             ))
+        }
+        route("/catalog-lifecycle") {
+            get("/discover") {
+                call.respond(ApiResponse.success(operationalDiscovery.discoverLifecycleCatalog(
+                    requiredPoyntId(call.parameters["organizationId"]), requiredPoyntId(call.parameters["integrationId"]),
+                    requiredPoyntId(call.request.queryParameters["storeId"]), call.authenticatedPrincipal().userId
+                ), call.callId))
+            }
+            get("/{catalogId}/review") {
+                call.respond(ApiResponse.success(operationalDiscovery.previewLifecycleProducts(
+                    requiredPoyntId(call.parameters["organizationId"]), requiredPoyntId(call.parameters["integrationId"]),
+                    requiredPoyntId(call.parameters["catalogId"]), requiredPoyntId(call.request.queryParameters["storeId"]),
+                    requiredPoyntId(call.request.queryParameters["action"]), call.authenticatedPrincipal().userId
+                ), call.callId))
+            }
+            post("/{catalogId}/apply") {
+                call.respond(ApiResponse.success(operationalDiscovery.applyLifecycleProducts(
+                    requiredPoyntId(call.parameters["organizationId"]), requiredPoyntId(call.parameters["integrationId"]),
+                    requiredPoyntId(call.parameters["catalogId"]), call.receive<CatalogLifecycleProviderApplyRequest>(),
+                    call.authenticatedPrincipal().userId
+                ), call.callId))
+            }
         }
     }
 }

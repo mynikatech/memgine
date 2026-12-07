@@ -93,6 +93,33 @@ fun Route.commerceRoutes(service: CommerceService) {
             get("/product-mappings") {
                 call.respond(ApiResponse.success(service.mappings(orgId(call), call.authenticatedPrincipal().userId), call.callId))
             }
+            route("/catalog-lifecycle") {
+                get("/history") {
+                    call.respond(ApiResponse.success(service.catalogLifecycleHistory(
+                        orgId(call), call.request.queryParameters["catalogId"],
+                        call.request.queryParameters["before"], call.request.queryParameters["beforeId"],
+                        call.authenticatedPrincipal().userId
+                    ), call.callId))
+                }
+                get("/{catalogId}/preview") {
+                    call.respond(ApiResponse.success(service.previewCatalogLifecycle(
+                        orgId(call), required(call.parameters["catalogId"]), call.request.queryParameters["storeId"],
+                        call.authenticatedPrincipal().userId
+                    ), call.callId))
+                }
+                post("/{catalogId}/apply") {
+                    call.respond(ApiResponse.success(service.applyCatalogLifecycle(
+                        orgId(call), required(call.parameters["catalogId"]), call.receive<CatalogLifecycleApplyRequest>(),
+                        call.authenticatedPrincipal().userId
+                    ), call.callId))
+                }
+            }
+            get("/operational-catalog-mappings") {
+                call.respond(ApiResponse.success(service.operationalCatalogMappingIds(
+                    orgId(call), required(call.request.queryParameters["integrationConfigurationId"]),
+                    call.authenticatedPrincipal().userId
+                ), call.callId))
+            }
             delete("/product-mappings/{mappingId}") {
                 call.respond(ApiResponse.success(
                     service.deactivateMapping(

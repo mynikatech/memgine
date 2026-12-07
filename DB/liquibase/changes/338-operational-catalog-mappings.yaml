@@ -1,0 +1,11 @@
+databaseChangeLog:
+  - changeSet:
+      id: 338-operational-catalog-mappings
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/338-operational-catalog-mappings.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            encoding: UTF-8

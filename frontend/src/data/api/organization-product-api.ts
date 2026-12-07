@@ -41,6 +41,7 @@ export type OrganizationCommerceProductSnapshot = {
   externalProductId: string;
   externalVariantId?: string | null;
   externalSku?: string | null;
+  shortCode?: string | null;
   productName: string;
   description?: string | null;
   currencyCode: string;
@@ -89,6 +90,7 @@ export type ProductImportPreview = {
 };
 export type CommerceCatalogSyncAttributes = {
   externalSku?: string | null;
+  shortCode?: string | null;
   productName: string;
   description?: string | null;
   currencyCode: string;
@@ -106,6 +108,7 @@ export type CommerceCatalogSyncPreviewRow = {
   externalProductId: string;
   externalVariantId?: string | null;
   externalSku?: string | null;
+  shortCode?: string | null;
   productName: string;
   currencyCode: string;
   unitPriceMinor: number;
@@ -187,6 +190,13 @@ export const organizationProductApi = {
   ): Promise<ApiResult<OrganizationCommerceProductMapping[]>> =>
     httpClient.get(
       `/api/v1/organizations/${organizationId}/commerce/product-mappings`,
+    ),
+  operationalMappingIds: (
+    organizationId: string,
+    integrationId: string,
+  ): Promise<ApiResult<string[]>> =>
+    httpClient.get(
+      `/api/v1/organizations/${encodeURIComponent(organizationId)}/commerce/operational-catalog-mappings?integrationConfigurationId=${encodeURIComponent(integrationId)}`,
     ),
   refreshMapping: (
     organizationId: string,
