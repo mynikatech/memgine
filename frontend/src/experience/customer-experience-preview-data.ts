@@ -55,8 +55,8 @@ export type PreviewDomainData = {
 
 /**
  * Resolves the exact Current and Proposed data states used by Org Admin
- * customer-experience previews. Current is the immutable published release;
- * Proposed is a snapshot of the editable draft plus its current configuration.
+ * customer-experience previews. Current retains the published release content,
+ * but both views respect live membership and plan availability.
  */
 export async function loadCustomerExperiencePreviewStates(
   organizationId: string,
@@ -81,15 +81,18 @@ export async function loadCustomerExperiencePreviewStates(
     await services.customerExperienceRelease.createProposedSnapshot(draft, context);
   const currentSnapshot = publishedRelease?.snapshot ?? null;
 
+  // One live eligibility read shared by the two snapshot previews.
+  const eligibility = await loadPreviewMembershipEligibility(organizationId);
+
   return {
     draft,
     publishedRelease,
     currentSnapshot,
     proposedSnapshot,
     currentDomainData: currentSnapshot
-      ? await loadPreviewDataFromRelease(currentSnapshot)
+      ? await previewDataFromRelease(currentSnapshot, eligibility)
       : await loadPreviewData(organizationId),
-    proposedDomainData: await loadPreviewDataFromRelease(proposedSnapshot),
+    proposedDomainData: await previewDataFromRelease(proposedSnapshot, eligibility),
   };
 }
 
@@ -156,20 +159,16 @@ export async function loadPreviewData(
     services.status.getStatusByCode("ACTIVE"),
   ]);
 
-  const [productStatuses, benefitStatuses, offerStatuses, storeStatuses] =
+  const [productStatuses, planStatuses, benefitStatuses, offerStatuses, storeStatuses] =
     await Promise.all([
       services.status.listMembershipProductStatuses(),
+      services.status.listSubscriptionPlanStatuses(),
       services.status.listBenefitStatuses(),
       services.status.listOfferStatuses(),
       services.status.listStoreStatuses(),
     ]);
 
-  const activeProducts = products.filter(
-    (product) =>
-      !product.isDeleted &&
-      isActiveStatus(product.productStatusId, productStatuses) &&
-      isCurrentlyEffective(product.effectiveDate, product.expiryDate),
-  );
+  const activeProducts = eligiblePreviewProducts(products, productStatuses, planStatuses);
 
   const activeBenefits = organizationBenefits.filter(
     (benefit) =>
@@ -218,14 +217,75 @@ export async function loadPreviewData(
   );
 }
 
+type PreviewMembershipEligibility = {
+  productStatuses: Status[];
+  planStatuses: Status[];
+  livePlanIdsByProduct: Map<string, Set<string>>;
+};
+
+/** A membership is available only when it has at least one eligible plan. */
+function eligiblePreviewProducts(
+  products: MembershipProduct[],
+  productStatuses: Status[],
+  planStatuses: Status[],
+): MembershipProduct[] {
+  return products.flatMap((product) => {
+    if (product.isDeleted ||
+        !isActiveStatus(product.productStatusId, productStatuses) ||
+        !isCurrentlyEffective(product.effectiveDate, product.expiryDate)) return [];
+    const plans = product.plans.filter((plan) =>
+      !plan.isDeleted &&
+      isActiveStatus(plan.subscriptionPlanStatusId, planStatuses) &&
+      isCurrentlyEffective(plan.effectiveDate, plan.expiryDate),
+    );
+    return plans.length ? [{ ...product, plans }] : [];
+  });
+}
+
+async function loadPreviewMembershipEligibility(
+  organizationId: string,
+): Promise<PreviewMembershipEligibility> {
+  const [products, productStatuses, planStatuses] = await Promise.all([
+    services.membershipProduct.listProducts(organizationId),
+    services.status.listMembershipProductStatuses(),
+    services.status.listSubscriptionPlanStatuses(),
+  ]);
+  const livePlanIdsByProduct = new Map(
+    eligiblePreviewProducts(products, productStatuses, planStatuses).map(
+      (product) => [product.id, new Set(product.plans.map((plan) => plan.id))] as const,
+    ),
+  );
+  return { productStatuses, planStatuses, livePlanIdsByProduct };
+}
+
 export async function loadPreviewDataFromRelease(
   snapshot: CustomerExperienceReleaseSnapshot,
+): Promise<PreviewDomainData> {
+  return previewDataFromRelease(
+    snapshot,
+    await loadPreviewMembershipEligibility(snapshot.organization.id),
+  );
+}
+
+async function previewDataFromRelease(
+  snapshot: CustomerExperienceReleaseSnapshot,
+  eligibility: PreviewMembershipEligibility,
 ): Promise<PreviewDomainData> {
   const previewSubscriptionStatus =
     await services.status.getStatusByCode("ACTIVE");
 
+  // Retain the published content and pricing. Only intersect its eligibility
+  // with current configuration; do not modify the immutable release snapshot.
+  const products = eligiblePreviewProducts(
+    snapshot.membershipProducts, eligibility.productStatuses, eligibility.planStatuses,
+  ).flatMap((product) => {
+    const liveIds = eligibility.livePlanIdsByProduct.get(product.id);
+    const plans = product.plans.filter((plan) => liveIds?.has(plan.id));
+    return plans.length ? [{ ...product, plans }] : [];
+  });
+
   return buildPreviewDomainData(
-    snapshot.membershipProducts,
+    products,
     snapshot.benefits,
     snapshot.offers,
     snapshot.stores,
@@ -296,21 +356,9 @@ function withPreviewMembershipDisplayName(
    * facing membership selector and resolveExperience() uses the same product
    * identity for the membership card.
    *
-   * The real customer Business Experience builds this display value from the
-   * selected subscription plan + the membership product name:
-   *
-   *   matchedPlan.subscriptionPlanName + product.membershipProductName
-   *
-   * For example:
-   *   SILVER + ARTISAN PASS -> SILVER ARTISAN PASS
-   *   GOLD   + ARTISAN PASS -> GOLD ARTISAN PASS
-   *
-   * The previous preview implementation incorrectly used product.tier. That
-   * is not the source used by the real customer renderer, so the preview must
-   * follow the same plan-based projection instead.
-   *
-   * This is preview-only presentation data; the persisted product is never
-   * modified.
+   * Keep the existing title projection and first-plan selection for now.
+   * Multi-plan presentation and display-name correction are deferred until
+   * the planned customer app release. Here the first plan is already eligible.
    */
   const matchedPlan = product.plans[0];
   const planName = matchedPlan?.subscriptionPlanName?.trim();
@@ -404,7 +452,10 @@ function isCurrentlyEffective(
   const start = effectiveDate
     ? Date.parse(effectiveDate)
     : Number.NEGATIVE_INFINITY;
-  const end = expiryDate ? Date.parse(expiryDate) : Number.POSITIVE_INFINITY;
+  // Dates without a time are inclusive through their last calendar day.
+  const end = expiryDate
+    ? Date.parse(expiryDate) + (/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) ? 86399999 : 0)
+    : Number.POSITIVE_INFINITY;
   return (
     !Number.isNaN(start) && !Number.isNaN(end) && now >= start && now <= end
   );

@@ -69,6 +69,7 @@ export default function OrgAdminMemberships() {
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [saveMessageVisible, setSaveMessageVisible] = useState(false);
   const [draftSaved, setDraftSaved] = useState(false);
@@ -125,6 +126,7 @@ export default function OrgAdminMemberships() {
         setIsViewing(false);
         setSaveMessageVisible(false);
         setDraftSaved(false);
+        setPublishError(null);
 
         setBenefits(benefitList);
         setBenefitStatuses(benefitStatusList);
@@ -290,7 +292,7 @@ export default function OrgAdminMemberships() {
     );
 
     return {
-      id: `membership-plan-${Date.now()}`,
+      id: `membership-plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       membershipProductId: productId,
       subscriptionPlanCode: generateSubscriptionPlanCode(
         membershipProductCode,
@@ -490,6 +492,7 @@ export default function OrgAdminMemberships() {
       return;
     }
 
+    setPublishError(null);
     setSaving(true);
 
     try {
@@ -557,8 +560,7 @@ export default function OrgAdminMemberships() {
         setSaveMessageVisible(false);
       }, 4000);
     } catch (error) {
-      Alert.alert(
-        "Unable to save changes",
+      setPublishError(
         error instanceof Error
           ? error.message
           : "Unable to save membership changes.",
@@ -590,6 +592,7 @@ export default function OrgAdminMemberships() {
   };
 
   const handleStartEditing = () => {
+    setPublishError(null);
     setSaveMessageVisible(false);
     setDraftSaved(false);
     setIsViewing(false);
@@ -635,20 +638,52 @@ export default function OrgAdminMemberships() {
   const columns = useMemo<DataTableColumn<MembershipProduct>[]>(
     () => [
       {
-        key: "membershipProductCode",
-        title: "Membership Code",
-        width: 170,
-      },
-
-      {
         key: "membershipProductName",
         title: "Membership Name",
         width: 240,
-        render: (item) => (
-          <Text variant="body" color="text">
-            {item.displayName ?? item.membershipProductName}
-          </Text>
-        ),
+        render: (item) => {
+          const displayName = item.displayName?.trim();
+          return (
+            <View style={{ gap: 3 }}>
+              <Text variant="body" color="text">
+                {item.membershipProductName}
+              </Text>
+              {displayName && displayName !== item.membershipProductName ? (
+                <Text variant="caption" color="textMuted">
+                  Display: {displayName}
+                </Text>
+              ) : null}
+            </View>
+          );
+        },
+      },
+      {
+        key: "plans",
+        title: "Subscription Plans",
+        width: 220,
+        render: (item) => {
+          const plans = item.plans.filter((plan) => !plan.isDeleted);
+          return plans.length ? (
+            <View style={{ gap: 3 }}>
+              {plans.map((plan) => {
+                const status = subscriptionPlanStatuses.find(
+                  (entry) => entry.id === plan.subscriptionPlanStatusId,
+                );
+                const active =
+                  status?.statusCode?.trim().toUpperCase() === "ACTIVE" ||
+                  status?.statusName?.trim().toLowerCase() === "active";
+                return (
+                  <Text key={plan.id} variant="bodySmall" color={active ? "text" : "textMuted"}>
+                    {plan.subscriptionPlanName}
+                    {!active ? ` (${getStatusName(subscriptionPlanStatuses, plan.subscriptionPlanStatusId)})` : ""}
+                  </Text>
+                );
+              })}
+            </View>
+          ) : (
+            <Text variant="bodySmall" color="textMuted">—</Text>
+          );
+        },
       },
 
       {
@@ -685,17 +720,6 @@ export default function OrgAdminMemberships() {
       },
 
       {
-        key: "plans",
-        title: "Plans",
-        width: 100,
-        render: (item) => (
-          <Text variant="body" color="text">
-            {item.plans.filter((plan) => !plan.isDeleted).length}
-          </Text>
-        ),
-      },
-
-      {
         key: "benefitIds",
         title: "Benefits",
         width: 110,
@@ -723,7 +747,7 @@ export default function OrgAdminMemberships() {
         ),
       },
     ],
-    [productCategories, productTypes, productStatuses],
+    [productCategories, productTypes, productStatuses, subscriptionPlanStatuses],
   );
 
   /* ---------------------------------------------------------------------- */
@@ -821,6 +845,11 @@ export default function OrgAdminMemberships() {
           <Text variant="body" color="text">
             Changes saved successfully
           </Text>
+        </View>
+      ) : null}
+      {isEditing && publishError ? (
+        <View accessibilityRole="alert">
+          <Text variant="bodySmall" color="danger">{publishError}</Text>
         </View>
       ) : null}
       <DraftSaveMessage visible={draftSaved} />

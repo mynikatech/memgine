@@ -42,8 +42,9 @@ class MembershipProductService(private val jdbi: Jdbi) {
              create: Boolean, actorUserId: String): MembershipProductDto {
         validateId(organizationId, 64)
         validateId(request.id, 64)
-        if (request.membershipProductCode.isBlank() || request.membershipProductCode.length > 64 ||
-            request.membershipProductName.isBlank() || request.membershipProductName.length > 100 ||
+        // W342: business codes are allocated and preserved by the database.
+        // Caller-supplied codes remain in the DTO for compatibility only.
+        if (request.membershipProductName.isBlank() || request.membershipProductName.length > 100 ||
             (request.displayName?.length ?: 0) > 100 ||
             (request.description?.length ?: 0) > 1000 ||
             (request.tier?.length ?: 0) > 50 ||
@@ -55,7 +56,6 @@ class MembershipProductService(private val jdbi: Jdbi) {
             throw BadRequestException("Membership requires a plan and an active Benefit")
         }
         if (request.plans.map { it.id }.distinct().size != request.plans.size ||
-            request.plans.map { it.subscriptionPlanCode }.distinct().size != request.plans.size ||
             request.benefitIds.distinct().size != request.benefitIds.size) {
             throw BadRequestException("Duplicate membership plan or Benefit")
         }
@@ -64,9 +64,6 @@ class MembershipProductService(private val jdbi: Jdbi) {
             !lookup.typeExists(request.productTypeId) ||
             !lookup.statusExists("MEMBERSHIP_PRODUCT", request.productStatusId)) {
             throw BadRequestException("Invalid membership category, type or status")
-        }
-        if (lookup.codeInUse(request.membershipProductCode, request.id)) {
-            throw ConflictException("Membership product code already exists")
         }
         val isCorporate = corporateAccess.isCorporateType(request.productTypeId)
         if (!isCorporate && request.corporateAccessCode != null) {
@@ -88,8 +85,7 @@ class MembershipProductService(private val jdbi: Jdbi) {
         }
         request.plans.forEach { plan ->
             validateId(plan.id, 64)
-            if (plan.subscriptionPlanCode.isBlank() || plan.subscriptionPlanCode.length > 64 ||
-                plan.subscriptionPlanName.isBlank() || plan.subscriptionPlanName.length > 100 ||
+            if (plan.subscriptionPlanName.isBlank() || plan.subscriptionPlanName.length > 100 ||
                 (plan.description?.length ?: 0) > 1000 ||
                 plan.subscriptionPeriod < 1 || plan.subscriptionPeriodUnit.isBlank() ||
                 plan.subscriptionPeriodUnit.length > 20 ||
@@ -101,12 +97,14 @@ class MembershipProductService(private val jdbi: Jdbi) {
                 !lookup.statusExists("SUBSCRIPTION_PLAN", plan.subscriptionPlanStatusId)) {
                 throw BadRequestException("Invalid subscription plan currency or status")
             }
-            if (lookup.planCodeInUse(plan.subscriptionPlanCode, plan.id)) {
-                throw ConflictException("Subscription plan code already exists")
-            }
         }
         return try { jdbi.inTransaction<MembershipProductDto, Exception> { handle ->
             val sql = handle.attach(MembershipProductSql::class.java)
+            // All membership/plan writes take the parent lock first. This also
+            // protects the plan snapshot from direct database plan edits.
+            if (!create && sql.lockProductForUpdate(organizationId, request.id) == null) {
+                throw NotFoundException("Membership product not found")
+            }
             val existing = sql.get(organizationId, request.id)
             if (create && existing != null) throw ConflictException("Membership product already exists")
             if (!create && existing == null) throw NotFoundException("Membership product not found")
@@ -115,6 +113,24 @@ class MembershipProductService(private val jdbi: Jdbi) {
             }
             val oldPlans = if (create) emptyList() else sql.plans(organizationId, request.id)
             val oldBenefits = if (create) emptyList() else sql.benefitIds(organizationId, request.id)
+            val oldPlansById = oldPlans.associateBy { it.id }
+            // Validate the client's original plan versions before the cascade changes them.
+            request.plans.forEach { plan ->
+                val old = oldPlansById[plan.id]
+                if (old != null && old.versionNo != plan.versionNo) {
+                    throw ConflictException("Subscription plan changed since it was loaded")
+                }
+            }
+            val inactiveParent = request.productStatusId ==
+                sql.statusId("MEMBERSHIP_PRODUCT", "INACTIVE")
+            val deactivating = inactiveParent && existing != null &&
+                existing.productStatusId != request.productStatusId
+            val inactivePlanStatus = if (inactiveParent)
+                sql.statusId("SUBSCRIPTION_PLAN", "INACTIVE") else null
+            if (inactiveParent && !deactivating &&
+                request.plans.any { it.subscriptionPlanStatusId != inactivePlanStatus }) {
+                throw BadRequestException("Subscription plans must be inactive while their membership is inactive")
+            }
             sql.save(MembershipProductSqlParams(
                 organizationId, request.id, request.membershipProductCode,
                 request.membershipProductName, request.displayName,
@@ -134,18 +150,24 @@ class MembershipProductService(private val jdbi: Jdbi) {
                     request.corporateAccessCode
                 )
             }
-            val oldPlansById = oldPlans.associateBy { it.id }
+            // The parent cascade may increment plan versions. Read the resulting
+            // versions inside the same locked transaction, after validating the
+            // original versions above. Do not replay active plan statuses on deactivation.
+            val currentPlansById = if (inactiveParent && !create)
+                sql.plans(organizationId, request.id).associateBy { it.id } else oldPlansById
             request.plans.forEach { plan ->
                 val old = oldPlansById[plan.id]
-                if (old != null && old.versionNo != plan.versionNo) {
+                val current = currentPlansById[plan.id]
+                if (old != null && current == null) {
                     throw ConflictException("Subscription plan changed since it was loaded")
                 }
                 sql.savePlan(SubscriptionPlanSqlParams(
                     organizationId, request.id, plan.id, plan.subscriptionPlanCode,
                     plan.subscriptionPlanName, plan.description, plan.subscriptionPeriod,
                     plan.subscriptionPeriodUnit, plan.price, plan.currencyId,
-                    plan.subscriptionPlanStatusId, plan.effectiveDate, plan.expiryDate,
-                    plan.versionNo, actorUserId, old == null,
+                    if (deactivating) requireNotNull(inactivePlanStatus) else plan.subscriptionPlanStatusId,
+                    plan.effectiveDate, plan.expiryDate,
+                    current?.versionNo ?: plan.versionNo, actorUserId, old == null,
                     plan.potentialSavingsOverride?.amountMinor, plan.potentialSavingsOverride?.currency,
                     plan.potentialSavingsOverride?.decimalPlaces
                 ))

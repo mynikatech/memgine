@@ -189,6 +189,7 @@ export default function OrgAdminProducts() {
     [],
   );
   const [stores, setStores] = useState<Store[]>([]);
+
   const [selectedStoreId, setSelectedStoreId] = useState("");
   const [maintenanceContexts, setMaintenanceContexts] = useState<
     CatalogMaintenanceContext[]
@@ -1251,7 +1252,9 @@ export default function OrgAdminProducts() {
       }
     >();
     if (!dashboardReady || !mappingDashboard) return result;
-    const eligibleMappingIds = new Set(mappingDashboard.links.map((link) => link.mappingId));
+    const eligibleMappingIds = new Set(
+      mappingDashboard.links.map((link) => link.mappingId),
+    );
     const byProduct = new Map<string, OrganizationCommerceProductMapping[]>();
     for (const l of mappingDashboard.links)
       if (l.productId) {
@@ -1312,7 +1315,10 @@ export default function OrgAdminProducts() {
                   (l) => l.snapshot?.externalSku || l.externalSku || "",
                 ),
               ],
-              shortCodes: [product.shortCode || "", ...links.map(l => l.snapshot?.shortCode || "")],
+              shortCodes: [
+                product.shortCode || "",
+                ...links.map((l) => l.snapshot?.shortCode || ""),
+              ],
               categories: [
                 product.categoryName || "",
                 ...links.flatMap((l) =>
@@ -1537,9 +1543,15 @@ export default function OrgAdminProducts() {
     // combine results, with each request still scoped to one integration.
     const scopes = integrationId
       ? [integrationId]
-      : [...new Set(mappingRows.map((mapping) => mapping.integrationConfigurationId))];
+      : [
+          ...new Set(
+            mappingRows.map((mapping) => mapping.integrationConfigurationId),
+          ),
+        ];
     const results = await Promise.all(
-      scopes.map((scope) => organizationProductApi.operationalMappingIds(org, scope)),
+      scopes.map((scope) =>
+        organizationProductApi.operationalMappingIds(org, scope),
+      ),
     );
     const operationalMappingIds = new Set<string>();
     for (const result of results) {
@@ -1549,18 +1561,31 @@ export default function OrgAdminProducts() {
     const operationalIds = new Set<string>();
     const operationalStoreIds = new Map<string, Set<string>>();
     for (const mapping of mappingRows) {
-      if (!operationalMappingIds.has(mapping.mappingId) || !mapping.productId || !mapping.storeId) continue;
+      if (
+        !operationalMappingIds.has(mapping.mappingId) ||
+        !mapping.productId ||
+        !mapping.storeId
+      )
+        continue;
       operationalIds.add(mapping.productId);
-      const productStores = operationalStoreIds.get(mapping.productId) ?? new Set<string>();
+      const productStores =
+        operationalStoreIds.get(mapping.productId) ?? new Set<string>();
       productStores.add(mapping.storeId);
       operationalStoreIds.set(mapping.productId, productStores);
     }
     const manualCatalogIds = new Set(
-      catalogs.filter((catalog) => catalog.active && !catalog.integrationConfigurationId)
+      catalogs
+        .filter(
+          (catalog) => catalog.active && !catalog.integrationConfigurationId,
+        )
         .map((catalog) => catalog.productCatalogId),
     );
     for (const item of items) {
-      if (item.active && item.productCatalogId && manualCatalogIds.has(item.productCatalogId))
+      if (
+        item.active &&
+        item.productCatalogId &&
+        manualCatalogIds.has(item.productCatalogId)
+      )
         operationalIds.add(item.productId);
     }
     return { operationalIds, operationalStoreIds, operationalMappingIds };
@@ -1817,7 +1842,11 @@ export default function OrgAdminProducts() {
           mappingResponse.error?.message || "Unable to load product links.",
         );
       const { operationalIds, operationalStoreIds, operationalMappingIds } =
-        await loadOperationalCandidateIds(response.data, mappingResponse.data, scope.integrationConfigurationId);
+        await loadOperationalCandidateIds(
+          response.data,
+          mappingResponse.data,
+          scope.integrationConfigurationId,
+        );
       if (maintenanceContextKey.current !== requestedContext)
         throw new Error("Store selection changed. Open bulk relinking again.");
       const activeCatalogIds = new Set(
@@ -1861,7 +1890,8 @@ export default function OrgAdminProducts() {
     }
   };
   const openPreviewResolution = async (row: CommerceCatalogSyncPreviewRow) => {
-    if (!posPreview || (row.action !== "NEW" && row.action !== "CONFLICT")) return;
+    if (!posPreview || (row.action !== "NEW" && row.action !== "CONFLICT"))
+      return;
     setResolvingPreviewRow(row);
     setSelectedCanonicalProductId("");
     setPreviewCandidateSearch(row.productName);
@@ -1879,7 +1909,11 @@ export default function OrgAdminProducts() {
         );
       const links = await organizationProductApi.mappings(org);
       if (!links.success) throw new Error(links.error.message);
-      const { operationalIds } = await loadOperationalCandidateIds(result.data, links.data, posPreview.integrationConfigurationId);
+      const { operationalIds } = await loadOperationalCandidateIds(
+        result.data,
+        links.data,
+        posPreview.integrationConfigurationId,
+      );
       setPreviewOperationalProductIds(operationalIds);
       setPreviewCandidates(result.data);
     } catch (err) {
@@ -2051,7 +2085,10 @@ export default function OrgAdminProducts() {
                   (l) => l.snapshot?.externalSku || l.externalSku || "",
                 ),
               ],
-              shortCodes: [product.shortCode || "", ...links.map(l => l.snapshot?.shortCode || "")],
+              shortCodes: [
+                product.shortCode || "",
+                ...links.map((l) => l.snapshot?.shortCode || ""),
+              ],
               categories: [
                 product.categoryName || "",
                 ...links.flatMap((l) =>
@@ -2329,7 +2366,11 @@ export default function OrgAdminProducts() {
         if (!freshMappings.success)
           throw new Error("Unable to verify product links.");
         const { operationalIds, operationalStoreIds, operationalMappingIds } =
-          await loadOperationalCandidateIds(response.data, freshMappings.data, posPreview.integrationConfigurationId);
+          await loadOperationalCandidateIds(
+            response.data,
+            freshMappings.data,
+            posPreview.integrationConfigurationId,
+          );
         setBulkEvidenceMappings(
           freshMappings.data.filter(
             (m) =>
@@ -2500,9 +2541,7 @@ export default function OrgAdminProducts() {
       catalogId,
     );
     if (!result.success) {
-      setError(
-        result.error?.message ?? "Unable to load category mappings.",
-      );
+      setError(result.error?.message ?? "Unable to load category mappings.");
       return;
     }
     setCategoryCorrespondences(result.data);
@@ -2542,9 +2581,7 @@ export default function OrgAdminProducts() {
     );
     setSavingCategoryCorrespondence(false);
     if (!result.success) {
-      setError(
-        result.error?.message ?? "Unable to save category mapping.",
-      );
+      setError(result.error?.message ?? "Unable to save category mapping.");
       return;
     }
     await loadCategoryCorrespondences();
@@ -2563,10 +2600,7 @@ export default function OrgAdminProducts() {
         item.versionNo,
       );
     if (!result.success) {
-      setError(
-        result.error?.message ??
-          "Unable to remove category mapping.",
-      );
+      setError(result.error?.message ?? "Unable to remove category mapping.");
       return;
     }
     await loadCategoryCorrespondences();
@@ -3589,7 +3623,9 @@ export default function OrgAdminProducts() {
           <View style={{ gap: theme.spacing.xs }}>
             <Text variant="h1">Products & Catalogs</Text>
             <Text color="textMuted">
-              View and maintain configured catalogs by Store. Use Manage POS Catalogs to change an operational Store association after reviewing its impact.
+              View and maintain configured catalogs by Store. Use Manage POS
+              Catalogs to change an operational Store association after
+              reviewing its impact.
             </Text>
           </View>
           {error ? <Text color="danger">{error}</Text> : null}
@@ -3600,12 +3636,45 @@ export default function OrgAdminProducts() {
             organizationId={org}
             storeId={selectedStoreId}
             catalogs={catalogs}
-            integrations={integrations.filter(i => !i.isDeleted && i.provider.trim().toUpperCase() === "POYNT").map(i => ({ id: i.id, name: i.integrationName, active: i.integrationStatusId === "status-active" }))}
+            integrations={integrations
+              .filter(
+                (i) =>
+                  !i.isDeleted && i.provider.trim().toUpperCase() === "POYNT",
+              )
+              .map((i) => ({
+                id: i.id,
+                name: i.integrationName,
+                active: i.integrationStatusId === "status-active",
+              }))}
             selectedIntegrationId={runtimeCatalogIntegrationId}
-            selectedCatalogId={runtimeCatalogIntegrationId && runtimeExternalCatalogId ? catalogs.find(c => c.integrationConfigurationId === runtimeCatalogIntegrationId && c.externalCatalogId === runtimeExternalCatalogId)?.productCatalogId : null}
-            storeName={id => stores.find(s => s.id === id)?.name ?? id}
-            disabled={loading || maintenanceLoading || !!posPreview || showPosSync || showBulkMatching || !!bulkRelinkContext || !!mappingRemoval || applyingPreview || bulkSaving || partialSaving}
-            onChanged={async () => { setPosPreview(null); setShowPosSync(false); await load(); }}
+            selectedCatalogId={
+              runtimeCatalogIntegrationId && runtimeExternalCatalogId
+                ? catalogs.find(
+                    (c) =>
+                      c.integrationConfigurationId ===
+                        runtimeCatalogIntegrationId &&
+                      c.externalCatalogId === runtimeExternalCatalogId,
+                  )?.productCatalogId
+                : null
+            }
+            storeName={(id) => stores.find((s) => s.id === id)?.name ?? id}
+            disabled={
+              loading ||
+              maintenanceLoading ||
+              !!posPreview ||
+              showPosSync ||
+              showBulkMatching ||
+              !!bulkRelinkContext ||
+              !!mappingRemoval ||
+              applyingPreview ||
+              bulkSaving ||
+              partialSaving
+            }
+            onChanged={async () => {
+              setPosPreview(null);
+              setShowPosSync(false);
+              await load();
+            }}
           />
           <View
             style={{
@@ -3627,7 +3696,7 @@ export default function OrgAdminProducts() {
                 <ReferenceSelect
                   label="Memgine Store"
                   value={selectedStoreId}
-                  items={stores}
+                  items={stores.filter(isActiveProductStore)}
                   getItemId={(store) => store.id}
                   renderItemLabel={(store) => store.name}
                   onChange={selectStore}
@@ -4616,8 +4685,8 @@ export default function OrgAdminProducts() {
         <View style={{ gap: theme.spacing.md }}>
           <Text color="textMuted">
             Fetch a read-only preview from a POS integration. The selected
-            Memgine catalog remains the destination; membership and
-            subscription products are never imported here.
+            Memgine catalog remains the destination; membership and subscription
+            products are never imported here.
           </Text>
           <View style={{ gap: theme.spacing.xs }}>
             <Text variant="bodyStrong">Memgine catalog</Text>
@@ -5967,7 +6036,10 @@ export default function OrgAdminProducts() {
                       const source = {
                         name: row.productName,
                         sku: row.externalSku || "Unavailable",
-                        shortCode: row.shortCode ?? row.proposedAttributes?.shortCode ?? "",
+                        shortCode:
+                          row.shortCode ??
+                          row.proposedAttributes?.shortCode ??
+                          "",
                         category: previewCategoryLabel(row),
                         price: formatMinor(
                           row.unitPriceMinor,
@@ -5996,7 +6068,8 @@ export default function OrgAdminProducts() {
                           link?.externalSku ||
                           product.sku ||
                           "Unavailable",
-                        shortCode: link?.snapshot?.shortCode ?? product.shortCode ?? "",
+                        shortCode:
+                          link?.snapshot?.shortCode ?? product.shortCode ?? "",
                         category: link
                           ? candidateCategoryLabel(link)
                           : product.categoryName || "Category unavailable",
@@ -6218,9 +6291,9 @@ export default function OrgAdminProducts() {
             </Text>
             <Text color="textMuted">
               Search operational Memgine products by default. Selecting a
-              Product assigns this external item to its Memgine identity
-              during Apply. No existing Product is merged or deleted. Leave the
-              row NEW to create a new Memgine Product instead.
+              Product assigns this external item to its Memgine identity during
+              Apply. No existing Product is merged or deleted. Leave the row NEW
+              to create a new Memgine Product instead.
             </Text>
             <Input
               label="Search existing Memgine Products"

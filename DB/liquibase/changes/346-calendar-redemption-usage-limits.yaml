@@ -1,0 +1,12 @@
+databaseChangeLog:
+  - changeSet:
+      id: 346-calendar-redemption-usage-limits
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/346-calendar-redemption-usage-limits.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            stripComments: false
+            encoding: UTF-8

@@ -1,0 +1,12 @@
+databaseChangeLog:
+  - changeSet:
+      id: 343-membership-lifecycle-configuration
+      author: mynikatech
+      runInTransaction: true
+      changes:
+        - sqlFile:
+            path: ../sql/343-membership-lifecycle-configuration.sql
+            relativeToChangelogFile: true
+            splitStatements: false
+            stripComments: false
+            encoding: UTF-8

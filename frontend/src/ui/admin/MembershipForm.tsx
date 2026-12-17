@@ -38,10 +38,20 @@ type MembershipFormProps = {
 
 type PlanDraft = SubscriptionPlan;
 
+// Temporarily disable adding additional plans until customer plan selection is released.
+const ALLOW_ADDITIONAL_SUBSCRIPTION_PLANS: boolean = false;
+
 function isActiveStatus(status: Status | undefined): boolean {
   return (
     status?.statusCode?.trim().toUpperCase() === "ACTIVE" ||
     status?.statusName?.trim().toLowerCase() === "active"
+  );
+}
+
+function isInactiveStatus(status: Status | undefined): boolean {
+  return (
+    status?.statusCode?.trim().toUpperCase() === "INACTIVE" ||
+    status?.statusName?.trim().toLowerCase() === "inactive"
   );
 }
 
@@ -63,6 +73,8 @@ export function MembershipForm({
 
   const [draft, setDraft] = useState<MembershipProduct>(product);
   const [saving, setSaving] = useState(false);
+  const [validationAttempted, setValidationAttempted] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [priceInputs, setPriceInputs] = useState<Record<string, string>>({});
   const [savingsInputs, setSavingsInputs] = useState<Record<string, string>>(
     {},
@@ -70,6 +82,8 @@ export function MembershipForm({
 
   useEffect(() => {
     setDraft(product);
+    setValidationAttempted(false);
+    setSaveError(null);
     setSavingsInputs({});
     setPriceInputs(
       Object.fromEntries(
@@ -91,6 +105,24 @@ export function MembershipForm({
     value: MembershipProduct[K],
   ) => {
     setDraft((current) => ({ ...current, [field]: value }));
+  };
+
+  const inactivePlanStatus = subscriptionPlanStatuses.find(isInactiveStatus);
+  const membershipInactive = isInactiveStatus(
+    productStatuses.find((status) => status.id === draft.productStatusId),
+  );
+
+  const updateProductStatus = (statusId: string) => {
+    const inactive = isInactiveStatus(productStatuses.find((status) => status.id === statusId));
+    setDraft((current) => ({
+      ...current,
+      productStatusId: statusId,
+      plans: inactive && inactivePlanStatus
+        ? current.plans.map((plan) => plan.isDeleted ? plan : {
+            ...plan, subscriptionPlanStatusId: inactivePlanStatus.id,
+          })
+        : current.plans,
+    }));
   };
 
   const activeBenefits = useMemo(
@@ -132,13 +164,15 @@ export function MembershipForm({
 
   const createPlan = (): PlanDraft => {
     const now = new Date().toISOString();
-    const activePlanStatus = subscriptionPlanStatuses.find(isActiveStatus);
+    const defaultPlanStatus = membershipInactive
+      ? inactivePlanStatus
+      : subscriptionPlanStatuses.find(isActiveStatus);
     const defaultCurrency = currencies.find(
       (item) => item.code?.toUpperCase() === preferredCurrencyCode,
     );
 
     return {
-      id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      id: `membership-plan-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       membershipProductId: draft.id,
       subscriptionPlanCode: generateSubscriptionPlanCode(
         draft.membershipProductCode,
@@ -153,7 +187,7 @@ export function MembershipForm({
         currency: defaultCurrency?.code ?? "CAD",
       },
       currencyId: defaultCurrency?.id ?? "",
-      subscriptionPlanStatusId: activePlanStatus?.id ?? "",
+      subscriptionPlanStatusId: defaultPlanStatus?.id ?? "",
       effectiveDate: draft.effectiveDate,
       expiryDate: undefined,
       createdAt: now,
@@ -166,6 +200,7 @@ export function MembershipForm({
   };
 
   const addPlan = () => {
+    if (!ALLOW_ADDITIONAL_SUBSCRIPTION_PLANS || readOnly || saving) return;
     setDraft((current) => ({
       ...current,
       plans: [...current.plans, createPlan()],
@@ -200,105 +235,87 @@ export function MembershipForm({
     }));
   };
 
-  const validate = (): string | null => {
+  const validate = (): Record<string, string> => {
+    const errors: Record<string, string> = {};
+
     if (!draft.membershipProductCode.trim()) {
-      return "Membership Product Code is required.";
+      errors.membershipProductCode = "Membership Product Code is required.";
     }
-
     if (!draft.membershipProductName.trim()) {
-      return "Membership Product Name is required.";
+      errors.membershipProductName = "Membership Product Name is required.";
     }
-
     if (!draft.productCategoryId) {
-      return "Product Category is required.";
+      errors.productCategoryId = "Select a Product Category.";
     }
-
     if (!draft.productTypeId) {
-      return "Product Type is required.";
+      errors.productTypeId = "Select a Product Type.";
     }
-
     if (!draft.productStatusId) {
-      return "Product Status is required.";
+      errors.productStatusId = "Product Status is required.";
     }
-
     if (!draft.effectiveDate) {
-      return "Effective Date is required.";
+      errors.effectiveDate = "Effective Date is required.";
     }
-
     if (draft.expiryDate && draft.expiryDate < draft.effectiveDate) {
-      return "Expiry Date cannot be before Effective Date.";
+      errors.expiryDate = "Expiry Date cannot be before Effective Date.";
+    }
+    if (draft.benefitIds.length === 0) {
+      errors.benefitIds = "Select at least one benefit.";
     }
 
-    if (draft.benefitIds.length === 0) {
-      return "At least one active benefit is required.";
+    const corporate =
+      productTypes.find((item) => item.id === draft.productTypeId)?.code ===
+      "CORPORATE";
+    if (corporate && isNewProduct && !/^[0-9]{6}$/.test(draft.corporateAccessCode ?? "")) {
+      errors.corporateAccessCode = "Generate a six-digit Corporate access code.";
     }
 
     const activePlans = draft.plans.filter((plan) => !plan.isDeleted);
-
     if (activePlans.length === 0) {
-      return "At least one subscription plan is required.";
+      errors.plans = "At least one subscription plan is required.";
     }
 
     for (const plan of activePlans) {
+      const key = `plan.${plan.id}`;
       if (!plan.subscriptionPlanCode.trim()) {
-        return "Every subscription plan must have a Plan Code.";
+        errors[`${key}.code`] = "Plan Code is required.";
       }
-
       if (!plan.subscriptionPlanName.trim()) {
-        return "Every subscription plan must have a Plan Name.";
+        errors[`${key}.name`] = "Plan Name is required.";
       }
-
-      if (
-        !Number.isInteger(plan.subscriptionPeriod) ||
-        plan.subscriptionPeriod <= 0
-      ) {
-        return "Subscription Period must be a whole number greater than zero.";
+      if (!Number.isInteger(plan.subscriptionPeriod) || plan.subscriptionPeriod <= 0) {
+        errors[`${key}.period`] = "Enter a whole number greater than zero.";
       }
-
       if (!plan.subscriptionPeriodUnit.trim()) {
-        return "Subscription Period Unit is required.";
+        errors[`${key}.periodUnit`] = "Select a Period Unit.";
       }
-
       if (!plan.currencyId) {
-        return "Currency is required for every subscription plan.";
+        errors[`${key}.currency`] = "Select a Currency.";
       }
-
       if (!plan.subscriptionPlanStatusId) {
-        return "Plan Status is required for every subscription plan.";
+        errors[`${key}.status`] = "Plan Status is required.";
+      } else if (membershipInactive && plan.subscriptionPlanStatusId !== inactivePlanStatus?.id) {
+        errors[`${key}.status`] = "Subscription plans must be inactive while their membership is inactive.";
       }
-
       if (!plan.effectiveDate) {
-        return "Effective Date is required for every subscription plan.";
+        errors[`${key}.effectiveDate`] = "Effective Date is required.";
       }
-
       if (plan.expiryDate && plan.expiryDate < plan.effectiveDate) {
-        return "A plan's Expiry Date cannot be before its Effective Date.";
+        errors[`${key}.expiryDate`] = "Expiry Date cannot be before Effective Date.";
       }
-
       if (parseOverride(plan) === undefined) {
-        return "Enter a nonnegative savings override in the plan currency with the correct decimal precision.";
+        errors[`${key}.savings`] =
+          "Enter a nonnegative savings override in the plan currency with the correct decimal precision.";
       }
-
-      const priceText = priceInputs[plan.id] ?? "0";
+      const priceText = priceInputs[plan.id] ?? (plan.price.amountMinor / 100).toFixed(2);
       const amount = Number(priceText);
-
-      const corporate =
-        productTypes.find((item) => item.id === draft.productTypeId)?.code ===
-        "CORPORATE";
-      if (
-        corporate &&
-        isNewProduct &&
-        !/^[0-9]{6}$/.test(draft.corporateAccessCode ?? "")
-      ) {
-        return "Generate a six-digit Corporate access code before saving.";
-      }
-
-      if (!Number.isFinite(amount) || amount < 0) {
-        return "Price must be zero or greater for every subscription plan.";
+      if (!priceText.trim()) {
+        errors[`${key}.price`] = "Price is required.";
+      } else if (!Number.isFinite(amount) || amount < 0) {
+        errors[`${key}.price`] = "Price must be zero or greater.";
       }
     }
-
-    return null;
+    return errors;
   };
 
   const overrideInput = (plan: PlanDraft) => {
@@ -320,10 +337,12 @@ export function MembershipForm({
     });
 
   const handleSave = async () => {
-    const validationError = validate();
-
-    if (validationError) {
-      Alert.alert("Invalid Membership", validationError);
+    if (saving || readOnly) {
+      return;
+    }
+    setValidationAttempted(true);
+    setSaveError(null);
+    if (Object.keys(validate()).length > 0) {
       return;
     }
 
@@ -336,13 +355,13 @@ export function MembershipForm({
         ...draft,
         membershipProductCode: draft.membershipProductCode.trim(),
         membershipProductName: draft.membershipProductName.trim(),
-        displayName: draft.displayName?.trim() || undefined,
+        displayName: draft.displayName?.trim() || draft.membershipProductName.trim(),
         description: draft.description?.trim() || undefined,
         updatedAt: now,
         updatedBy: "user-system",
         benefitIds: Array.from(new Set(draft.benefitIds)),
         plans: draft.plans.map((plan) => {
-          const priceText = priceInputs[plan.id] ?? "0";
+          const priceText = priceInputs[plan.id] ?? (plan.price.amountMinor / 100).toFixed(2);
           const amountMinor = Math.round(Number(priceText) * 100);
 
           return {
@@ -364,8 +383,7 @@ export function MembershipForm({
 
       await onSave(normalized);
     } catch (error) {
-      Alert.alert(
-        "Unable to save membership draft",
+      setSaveError(
         error instanceof Error
           ? error.message
           : "Unable to save membership draft.",
@@ -374,6 +392,10 @@ export function MembershipForm({
       setSaving(false);
     }
   };
+
+  const errors: Record<string, string> =
+    validationAttempted && !readOnly ? validate() : {};
+  const hasValidationErrors = Object.keys(errors).length > 0;
 
   const selectedBenefit = (benefitId: string) =>
     draft.benefitIds.includes(benefitId);
@@ -398,6 +420,7 @@ export function MembershipForm({
           label="Membership Product Code"
           required
           value={draft.membershipProductCode}
+          error={errors.membershipProductCode}
           editable={false}
           onChangeText={() => undefined}
         />
@@ -406,6 +429,7 @@ export function MembershipForm({
           label="Membership Product Name"
           required
           value={draft.membershipProductName}
+          error={errors.membershipProductName}
           onChangeText={(value) => update("membershipProductName", value)}
           placeholder="e.g. Sunrise Gold Membership"
           editable={!readOnly}
@@ -415,17 +439,21 @@ export function MembershipForm({
           label="Display Name"
           value={draft.displayName ?? ""}
           onChangeText={(value) =>
-            update("displayName", value.trim() ? value : undefined)
+            update("displayName", value)
           }
-          placeholder="Customer-facing name"
+          placeholder={draft.membershipProductName.trim() || "Customer-facing name"}
           editable={!readOnly}
         />
+        <Text variant="caption" color="textMuted">
+          Customer-facing name. Defaults to Membership Product Name if left blank.
+        </Text>
 
         <ReferenceSelect
           label="Product Category"
           required
           items={productCategories}
           value={draft.productCategoryId}
+          error={errors.productCategoryId}
           onChange={(value) => update("productCategoryId", value)}
           disabled={readOnly}
         />
@@ -435,6 +463,7 @@ export function MembershipForm({
           required
           items={productTypes}
           value={draft.productTypeId}
+          error={errors.productTypeId}
           onChange={(value) =>
             setDraft((current) => ({
               ...current,
@@ -456,6 +485,10 @@ export function MembershipForm({
           />
         ) : null}
 
+        {errors.corporateAccessCode ? (
+          <Text variant="caption" color="danger">{errors.corporateAccessCode}</Text>
+        ) : null}
+
         <TextArea
           label="Description"
           value={draft.description ?? ""}
@@ -471,14 +504,22 @@ export function MembershipForm({
           required
           items={productStatuses}
           value={draft.productStatusId}
-          onChange={(value) => update("productStatusId", value)}
+          error={errors.productStatusId}
+          onChange={updateProductStatus}
           disabled={isNewProduct || readOnly}
         />
+        {membershipInactive ? (
+          <Text variant="caption" color="textMuted">
+            All subscription plans are inactive while this membership is inactive.
+            Reactivating the membership does not reactivate its plans automatically.
+          </Text>
+        ) : null}
 
         <DateInput
           label="Effective Date"
           required
           value={draft.effectiveDate}
+          error={errors.effectiveDate}
           disabled={readOnly}
           onChange={(value) => update("effectiveDate", value ?? "")}
         />
@@ -486,6 +527,7 @@ export function MembershipForm({
         <DateInput
           label="Expiry Date"
           value={draft.expiryDate}
+          error={errors.expiryDate}
           disabled={readOnly}
           minimumDate={draft.effectiveDate}
           onChange={(value) => update("expiryDate", value)}
@@ -512,6 +554,10 @@ export function MembershipForm({
             selected
           </Text>
         </View>
+
+        {errors.benefitIds ? (
+          <Text variant="caption" color="danger">{errors.benefitIds}</Text>
+        ) : null}
 
         {activeBenefits.length === 0 ? (
           <View style={styles.emptyBox}>
@@ -587,7 +633,7 @@ export function MembershipForm({
             </Text>
           </View>
 
-          {!readOnly ? (
+          {!readOnly && ALLOW_ADDITIONAL_SUBSCRIPTION_PLANS ? (
             <Pressable
               onPress={addPlan}
               disabled={saving}
@@ -602,6 +648,10 @@ export function MembershipForm({
             </Pressable>
           ) : null}
         </View>
+
+        {errors.plans ? (
+          <Text variant="caption" color="danger">{errors.plans}</Text>
+        ) : null}
 
         {draft.plans.map((plan, index) => (
           <View
@@ -640,6 +690,7 @@ export function MembershipForm({
               label="Subscription Plan Code"
               required
               value={plan.subscriptionPlanCode}
+              error={errors[`plan.${plan.id}.code`]}
               editable={false}
               onChangeText={() => undefined}
             />
@@ -648,6 +699,7 @@ export function MembershipForm({
               label="Subscription Plan Name"
               required
               value={plan.subscriptionPlanName}
+              error={errors[`plan.${plan.id}.name`]}
               onChangeText={(value) =>
                 updatePlan(plan.id, "subscriptionPlanName", value)
               }
@@ -675,6 +727,7 @@ export function MembershipForm({
                   label="Subscription Period"
                   required
                   value={String(plan.subscriptionPeriod)}
+                  error={errors[`plan.${plan.id}.period`]}
                   onChangeText={(value) => {
                     const parsed = Number(value.replace(/[^0-9]/g, ""));
                     updatePlan(
@@ -698,6 +751,7 @@ export function MembershipForm({
                     { id: "YEAR", name: "Year" },
                   ]}
                   value={plan.subscriptionPeriodUnit}
+                  error={errors[`plan.${plan.id}.periodUnit`]}
                   onChange={(value) =>
                     updatePlan(plan.id, "subscriptionPeriodUnit", value)
                   }
@@ -710,6 +764,7 @@ export function MembershipForm({
               <View style={styles.half}>
                 <Input
                   label="Price"
+                  error={errors[`plan.${plan.id}.price`]}
                   required
                   value={
                     priceInputs[plan.id] ??
@@ -744,6 +799,7 @@ export function MembershipForm({
                   required
                   items={currencies}
                   value={plan.currencyId}
+                  error={errors[`plan.${plan.id}.currency`]}
                   onChange={(value) => {
                     const currency = currencies.find(
                       (item) => item.id === value,
@@ -770,6 +826,7 @@ export function MembershipForm({
               label={`Potential savings override (${plan.price.currency})`}
               placeholder="Optional"
               value={overrideInput(plan)}
+              error={errors[`plan.${plan.id}.savings`]}
               onChangeText={(value) =>
                 setSavingsInputs((current) => ({
                   ...current,
@@ -801,17 +858,19 @@ export function MembershipForm({
               required
               items={subscriptionPlanStatuses}
               value={plan.subscriptionPlanStatusId}
+              error={errors[`plan.${plan.id}.status`]}
               onChange={(value) =>
                 updatePlan(plan.id, "subscriptionPlanStatusId", value)
               }
               disabled={
-                readOnly || isNewProduct || !existingPlanIds.has(plan.id)
+                readOnly || membershipInactive || isNewProduct || !existingPlanIds.has(plan.id)
               }
             />
             <DateInput
               label="Effective Date"
               required
               value={plan.effectiveDate}
+              error={errors[`plan.${plan.id}.effectiveDate`]}
               disabled={readOnly}
               onChange={(value) =>
                 updatePlan(plan.id, "effectiveDate", value ?? "")
@@ -821,6 +880,7 @@ export function MembershipForm({
             <DateInput
               label="Expiry Date"
               value={plan.expiryDate}
+              error={errors[`plan.${plan.id}.expiryDate`]}
               disabled={readOnly}
               minimumDate={plan.effectiveDate}
               onChange={(value) => updatePlan(plan.id, "expiryDate", value)}
@@ -828,6 +888,27 @@ export function MembershipForm({
           </View>
         ))}
       </View>
+
+      {!readOnly && hasValidationErrors ? (
+        <View accessibilityRole="alert" style={{ gap: 4 }}>
+          <Text variant="bodySmall" color="danger">
+            Please correct the following fields before saving:
+          </Text>
+          {Object.entries(errors).map(([key, message]) => {
+            const planIndex = draft.plans.findIndex((plan) => key.startsWith(`plan.${plan.id}.`));
+            return (
+              <Text key={key} variant="caption" color="danger">
+                • {planIndex >= 0 ? `Plan ${planIndex + 1}: ` : ""}{message}
+              </Text>
+            );
+          })}
+        </View>
+      ) : null}
+      {!readOnly && saveError ? (
+        <View accessibilityRole="alert">
+          <Text variant="bodySmall" color="danger">{saveError}</Text>
+        </View>
+      ) : null}
 
       {!readOnly ? (
         <View style={styles.actions}>

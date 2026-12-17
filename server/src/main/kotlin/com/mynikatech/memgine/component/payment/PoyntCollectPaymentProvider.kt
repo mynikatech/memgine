@@ -111,32 +111,146 @@ class PoyntCollectPaymentProvider(
             !configuration.businessId.matches(Regex("^[A-Za-z0-9_-]{1,128}$")) ||
             !configuration.providerStoreId.matches(Regex("^[A-Za-z0-9_-]{1,128}$")) ||
             nonce.isBlank() || nonce.length > 4096
-        ) throw BadRequestException("Poynt Collect payment is unavailable")
+        ) {
+            logger.warn(
+                "POYNT_TOKENIZE_VALIDATION_FAILED"
+            )
+            throw BadRequestException(
+                "Poynt Collect payment is unavailable"
+            )
+        }
+
+        val requestId =
+            "collect-tokenize-${java.util.UUID.randomUUID()}"
+
+        logger.info(
+            "POYNT_TOKENIZE_STARTED requestId={}",
+            requestId
+        )
+
         val response = try {
             transport.post(
-                URI.create("$baseUrl/businesses/${configuration.businessId}/cards/tokenize"),
+                URI.create(
+                    "$baseUrl/businesses/${configuration.businessId}/cards/tokenize"
+                ),
                 "${token.tokenType} ${token.value}",
-                "collect-tokenize-${java.util.UUID.randomUUID()}",
-                buildJsonObject { put("nonce", nonce) }.toString()
+                requestId,
+                buildJsonObject {
+                    put("nonce", nonce)
+                }.toString()
             )
-        } catch (_: Exception) {
-            throw BadRequestException("Poynt Collect card tokenization is unavailable")
+        } catch (error: Exception) {
+
+            logger.warn(
+                "POYNT_TOKENIZE_TRANSPORT_FAILED requestId={} exceptionType={}",
+                requestId,
+                error.javaClass.simpleName
+            )
+
+            throw BadRequestException(
+                "Poynt Collect card tokenization is unavailable"
+            )
         }
+
         if (response.statusCode !in 200..299) {
-            throw BadRequestException("Poynt Collect card tokenization was not approved")
-        }
-        return try {
-            val body = Json.parseToJsonElement(response.body).jsonObject
-            val status = body["status"]?.jsonPrimitive?.contentOrNull
-            val paymentToken = body["paymentToken"]?.jsonPrimitive?.contentOrNull
-            if (status != "ACTIVE" || paymentToken.isNullOrBlank() || paymentToken.length > 16_384) {
-                throw BadRequestException("Poynt Collect card tokenization was not approved")
+
+            val errorBody = try {
+                Json.parseToJsonElement(response.body).jsonObject
+            } catch (_: Exception) {
+                null
             }
+
+            val nestedError =
+                errorBody?.get("error") as? JsonObject
+
+            val errorCode =
+                safeTokenizationDiagnostic(
+                    errorBody?.get("code")
+                        ?: errorBody?.get("errorCode")
+                        ?: nestedError?.get("code")
+                )
+
+            val errorCategory =
+                tokenizationErrorCategory(
+                    errorBody?.get("message")
+                        ?: errorBody?.get("errorMessage")
+                        ?: nestedError?.get("message")
+                )
+
+            logger.warn(
+                "POYNT_TOKENIZE_REJECTED requestId={} httpStatus={} " +
+                    "providerErrorCode={} errorCategory={} jsonResponse={}",
+                requestId,
+                response.statusCode,
+                errorCode,
+                errorCategory,
+                errorBody != null
+            )
+
+            throw BadRequestException(
+                "Poynt Collect card tokenization was not approved"
+            )
+        }
+
+        return try {
+
+            val body =
+                Json.parseToJsonElement(response.body).jsonObject
+
+            val status =
+                body["status"]?.jsonPrimitive?.contentOrNull
+
+            val paymentToken =
+                body["paymentToken"]?.jsonPrimitive?.contentOrNull
+
+            if (
+                status != "ACTIVE" ||
+                paymentToken.isNullOrBlank() ||
+                paymentToken.length > 16_384
+            ) {
+
+                logger.warn(
+                    "POYNT_TOKENIZE_INVALID_RESULT requestId={} " +
+                        "httpStatus={} tokenStatus={} tokenPresent={} " +
+                        "tokenLengthValid={}",
+                    requestId,
+                    response.statusCode,
+                    safeTokenizationDiagnostic(body["status"]),
+                    !paymentToken.isNullOrBlank(),
+                    !paymentToken.isNullOrBlank() &&
+                        paymentToken.length <= 16_384
+                )
+
+                throw BadRequestException(
+                    "Poynt Collect card tokenization was not approved"
+                )
+            }
+
+            logger.info(
+                "POYNT_TOKENIZE_SUCCEEDED requestId={} httpStatus={}",
+                requestId,
+                response.statusCode
+            )
+
             paymentToken
+
         } catch (error: BadRequestException) {
+
             throw error
-        } catch (_: Exception) {
-            throw BadRequestException("Poynt Collect card tokenization was not approved")
+
+        } catch (error: Exception) {
+
+            logger.warn(
+                "POYNT_TOKENIZE_PARSE_FAILED requestId={} " +
+                    "httpStatus={} exceptionType={}",
+                requestId,
+                response.statusCode,
+                error.javaClass.simpleName
+            )
+
+            throw BadRequestException(
+                "Poynt Collect card tokenization was not approved"
+            )
         }
     }
 
@@ -225,6 +339,76 @@ class PoyntCollectPaymentProvider(
             )
         } catch (_: Exception) {
             null
+        }
+    }
+    
+   private fun safeTokenizationDiagnostic(
+    element: kotlinx.serialization.json.JsonElement?
+): String {
+    val value =
+        (element as? kotlinx.serialization.json.JsonPrimitive)
+            ?.contentOrNull
+            ?.trim()
+            ?: return "NOT_PROVIDED"
+
+    if (
+        value.length !in 1..64 ||
+        !value.matches(
+            Regex("^[A-Za-z_][A-Za-z0-9_.-]*$|^[0-9]{1,6}$")
+        )
+    ) {
+        return "REDACTED"
+    }
+
+    return value
+}
+
+    private fun tokenizationErrorCategory(
+        element: kotlinx.serialization.json.JsonElement?
+    ): String {
+        val message =
+            (element as? kotlinx.serialization.json.JsonPrimitive)
+                ?.contentOrNull
+                ?.lowercase(java.util.Locale.ROOT)
+                ?: return "NOT_PROVIDED"
+
+        return when {
+            "nonce" in message &&
+                ("already" in message || "used" in message) ->
+                    "NONCE_REUSE"
+
+            "nonce" in message && "expired" in message ->
+                    "NONCE_EXPIRED"
+
+            "nonce" in message && "invalid" in message ->
+                    "NONCE_INVALID"
+
+            "nonce" in message ->
+                    "NONCE_ERROR"
+
+            "unauthorized" in message ||
+                "authentication" in message ->
+                    "AUTHENTICATION_ERROR"
+
+            "permission" in message ||
+                "forbidden" in message ->
+                    "AUTHORIZATION_ERROR"
+
+            "declined" in message ->
+                    "PROVIDER_DECLINE"
+
+            "business" in message ||
+                "merchant" in message ||
+                "store" in message ->
+                    "MERCHANT_CONFIGURATION_ERROR"
+
+            "card" in message ->
+                    "CARD_ERROR"
+
+            "token" in message ->
+                    "TOKENIZATION_ERROR"
+
+            else -> "UNCLASSIFIED_PROVIDER_ERROR"
         }
     }
 

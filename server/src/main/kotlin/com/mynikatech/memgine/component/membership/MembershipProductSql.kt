@@ -47,6 +47,22 @@ interface MembershipProductSql {
           AND es.is_active = true)""")
     fun statusExists(@Bind("entityType") entityType: String, @Bind("id") id: String): Boolean
 
+    // Resolve the seeded lifecycle statuses without environment-specific identifiers.
+    @SqlQuery("""SELECT es.entity_status_id FROM entity_status es
+        JOIN entity_type et ON et.entity_type_id = es.entity_type_id
+        JOIN statuses st ON st.status_id = es.status_id
+        WHERE et.entity_type_code = :entityType AND st.status_code = :statusCode
+          AND es.is_active = true""")
+    fun statusId(@Bind("entityType") entityType: String, @Bind("statusCode") statusCode: String): String
+
+    // Lock the aggregate before reading plan versions. The existing save/delete
+    // functions still enforce authorization; this is not a new DB function.
+    @SqlQuery("""SELECT membership_product_id FROM membership_products
+        WHERE organization_id = :organizationId AND membership_product_id = :productId
+          AND NOT is_deleted FOR UPDATE""")
+    fun lockProductForUpdate(@Bind("organizationId") organizationId: String,
+                             @Bind("productId") productId: String): String?
+
     @SqlQuery("""SELECT EXISTS(SELECT 1 FROM benefits b
         JOIN entity_status es ON es.entity_status_id = b.benefit_status_id
         JOIN statuses s ON s.status_id = es.status_id
