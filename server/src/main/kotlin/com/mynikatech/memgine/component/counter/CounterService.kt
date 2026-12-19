@@ -128,7 +128,7 @@ private val notificationDispatch: NotificationDispatchService? = null
 
 
     fun orders(org: String, store: String, staff: String, status: String?, search: String?, pickupDay: String?,
-        limit: Int?, offset: Int?, principal: AuthenticatedPrincipal
+        limit: Int?, offset: Int?, principal: AuthenticatedPrincipal, expectedOrderId: String? = null
     ): JsonObject {
         val filter = status ?: "ACTIVE"
         if (filter !in setOf("ACTIVE", "ALL", "PLACED", "PREPARING", "READY", "FULFILLED", "CANCEL_REQUESTED", "CANCELLED")) {
@@ -143,6 +143,15 @@ private val notificationDispatch: NotificationDispatchService? = null
             if (date.year !in 1..9999) throw BadRequestException("Invalid pickup date")
             date
         }
+        if (expectedOrderId != null) {
+            if (expectedOrderId.isBlank() || expectedOrderId.length > 64 || expectedOrderId.any { it.isISOControl() }) {
+                throw BadRequestException("Invalid order id")
+            }
+            if (reference == null) throw BadRequestException("Enter a customer name or phone number")
+            // The existing SQL accepts an exact order ID. Do not return any
+            // other order when the staff-assisted verification popup searches.
+            return readOrders(org, store, staff, principal, expectedOrderId, null, reference, null, 1, 0)
+        }
         return readOrders(org, store, staff, principal, null, filter.takeUnless { it == "ALL" }, reference, pickup,
             (limit ?: 25).coerceIn(1, 50), (offset ?: 0).coerceIn(0, 5000))
     }
@@ -153,7 +162,17 @@ private val notificationDispatch: NotificationDispatchService? = null
         val order = sql().orderLifecycle(org, store, staff, principal.userId, orderId)
             ?: throw NotFoundException("Order not found at this Store")
         val extension = sql().collectionExtension(org, store, staff, principal.userId, orderId)
-        return JsonObject(Json.parseToJsonElement(order).jsonObject + ("collectionExtension" to (extension?.let { Json.parseToJsonElement(it) } ?: kotlinx.serialization.json.JsonNull)))
+        val detail = Json.parseToJsonElement(order).jsonObject
+        // Reuse the authorized 347 read with an exact order ID. The search term
+        // activates its existing masked projection; no raw credential is returned.
+        val lifecycle = detail["lifecycle"] as? JsonObject
+        val masked = if (lifecycle?.get("canAuthorizeCollection")?.jsonPrimitive?.contentOrNull == "true") {
+            readOrders(org, store, staff, principal, orderId, null, orderId, null, 1, 0)
+                .get("orders")?.jsonArray?.firstOrNull()?.jsonObject
+        } else null
+        val display = listOf("customerPhoneLast4", "membershipNumberLast4")
+            .mapNotNull { key -> masked?.get(key)?.let { key to it } }.toMap()
+        return JsonObject(detail + display + ("collectionExtension" to (extension?.let { Json.parseToJsonElement(it) } ?: kotlinx.serialization.json.JsonNull)))
     }
 
     fun changeCollectionExtension(org: String, store: String, staff: String, order: String, request: CounterCollectionExtensionRequest, principal: AuthenticatedPrincipal): CounterOrderActionResult {
@@ -235,7 +254,8 @@ private val notificationDispatch: NotificationDispatchService? = null
         val evidence = when (command) {
             CounterOrderCommand.AUTHORIZE_PICKUP_QR -> credential?.let(::counterPickupDigest)
                 ?: throw ApiException(HttpStatusCode.BadRequest, "INVALID_CREDENTIAL", "Scan a valid pickup QR")
-            CounterOrderCommand.AUTHORIZE_PICKUP_OTP, CounterOrderCommand.AUTHORIZE_PICKUP_ASSISTED,
+            CounterOrderCommand.AUTHORIZE_PICKUP_ASSISTED -> counterAssistedEvidence(credential, phoneNormalizer)
+            CounterOrderCommand.AUTHORIZE_PICKUP_OTP,
             CounterOrderCommand.LINK_SUPPORT, CounterOrderCommand.REQUEST_CANCELLATION, CounterOrderCommand.REPORT_NO_SHOW ->
                 credential?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,64}")) }
                     ?: throw BadRequestException("Invalid collection verification evidence")
@@ -285,7 +305,11 @@ private val notificationDispatch: NotificationDispatchService? = null
             "STALE_ORDER" -> "Another Counter session updated this order. Review the latest details."
             "ALREADY_FULFILLED" -> "This order was already collected."
             "INVALID_TRANSITION" -> "This action is no longer available for the order."
-            "INVALID_CREDENTIAL" -> "The verification evidence does not match this order."
+            "INVALID_CREDENTIAL" -> if (command == CounterOrderCommand.AUTHORIZE_PICKUP_ASSISTED) {
+                if (evidence?.startsWith("PHONE:") == true)
+                    "The registered phone number does not match this order. Check the country code and full number, or use Phone OTP."
+                else "The membership number does not match this order. Check the number or use Phone OTP."
+            } else "The verification evidence does not match this order."
             "WRONG_STORE" -> "This pickup QR belongs to a different Store."
             "CREDENTIAL_EXPIRED" -> "The pickup QR expired. Ask the customer to open a fresh QR."
             "CREDENTIAL_REVOKED" -> "The pickup QR was replaced. Ask for the latest QR."
@@ -380,7 +404,7 @@ private val notificationDispatch: NotificationDispatchService? = null
             "counterActorId" to kotlinx.serialization.json.JsonPrimitive(principal.userId)))
         val request = businessOtp.request(phone, null, OtpPurpose.COUNTER_REDEMPTION_VERIFY, org, store,
             subscriptionId = subscription, userId = customer, staffId = staff, payloadJson = binding.toString())
-        return CounterOrderPickupChallenge(request.challengeId)
+        return CounterOrderPickupChallenge(request.challengeId, request.devCode)
     }
 
     fun startOrderTerminalPayment(org: String, store: String, staff: String, orderId: String,
@@ -1455,3 +1479,4 @@ private val notificationDispatch: NotificationDispatchService? = null
         }
     }
 }
+

@@ -1,6 +1,8 @@
 package com.mynikatech.memgine.component.counter
 
 import kotlinx.serialization.Serializable
+import com.mynikatech.memgine.exception.BadRequestException
+import com.mynikatech.memgine.security.PhoneNormalizer
 
 import java.security.MessageDigest
 import java.util.Base64
@@ -49,7 +51,7 @@ data class CounterOrderActionResult(val code: String)
 class CounterOrderPickupOtpRequest(val version: Int, val challengeId: String, val otp: String)
 
 @Serializable
-data class CounterOrderPickupChallenge(val challengeId: String)
+data class CounterOrderPickupChallenge(val challengeId: String, val devCode: String? = null)
 
 @Serializable
 class CounterOrderTerminalRecoveryRequest(val version: Int, val paymentAttemptId: String, val confirmedNoSuccessfulPayment: Boolean)
@@ -71,3 +73,20 @@ internal fun counterPickupDigest(value: String): String? {
 
 internal fun counterPickupOrderReference(value: String): String? =
     value.trim().removePrefix("#").takeIf(orderReference::matches)
+
+
+/** A tagged phone is an alternative only for the existing assisted order action.
+ * No phone suffix/substring matching, inferred country or membership fallback.
+ */
+internal fun counterAssistedEvidence(value: String?, phoneNormalizer: PhoneNormalizer): String {
+    val raw = value?.trim().orEmpty()
+    if (raw.startsWith("PHONE:")) {
+        val phone = raw.removePrefix("PHONE:").trim()
+        if (!phone.matches(Regex("""\+[0-9 ().-]{8,32}"""))) {
+            throw BadRequestException("Enter the complete registered phone number, including the country code.")
+        }
+        return "PHONE:" + phoneNormalizer.normalize(phone, null).e164
+    }
+    return raw.takeIf(orderReference::matches)
+        ?: throw BadRequestException("Enter the complete membership number.")
+}

@@ -8,6 +8,7 @@ import {
   verifiedSavingsMoney,
 } from "@/src/core/domain/savings-display";
 import { Ionicons, MaterialCommunityIcons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
 import { useIsFocused } from "@react-navigation/native";
 import { useRouter } from "expo-router";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -21,6 +22,7 @@ import {
   useWindowDimensions,
 } from "react-native";
 import { useTheme } from "@/src/providers";
+import { moveRedemptionHistoryMonth } from "./redemption-history-calendar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { resolveThemeExperience } from "@/src/core/theme-experience.types";
 
@@ -768,6 +770,7 @@ export function BusinessExperience({
     plan: SubscriptionPlan;
   } | null>(null);
   const [showAllHistory, setShowAllHistory] = useState(false);
+  const [historyCalendarMonth, setHistoryCalendarMonth] = useState<Date | null>(null);
   const [historySubscriptionId, setHistorySubscriptionId] = useState<
     string | null
   >(null);
@@ -844,6 +847,7 @@ export function BusinessExperience({
 
   useEffect(() => {
     setHistorySubscriptionId(null);
+    setHistoryCalendarMonth(null);
     setOrderOffset(0);
     setOrderReceipt(null);
     setReceiptError(null);
@@ -1392,6 +1396,7 @@ export function BusinessExperience({
   ) => {
     if (nextTab === "history") {
       setHistorySubscriptionId(historyId);
+      setHistoryCalendarMonth(null);
       setShowAllHistory(false);
       setOrderOffset(0);
       setHistoryRefresh((current) => current + 1);
@@ -2636,6 +2641,9 @@ export function BusinessExperience({
                   )}
                 </View>
               )}
+              {!isPlanExploration && !isPreviewMode && subscription?.subscriptionNumber ? (
+                <CustomerMembershipNumber key={subscription.id} number={subscription.subscriptionNumber} />
+              ) : null}
               {!isPlanExploration && isHistoricalSubscription && (
                 <View style={{ gap: theme.spacing.sm }}>
                   <Text variant="bodySmall" color="textSecondary">
@@ -3332,9 +3340,17 @@ export function BusinessExperience({
         new Date(a.redemptionDateTime).getTime(),
     )[0];
 
-    const calendarBaseDate = latestRedemption
+    const latestDate = latestRedemption
       ? new Date(latestRedemption.redemptionDateTime)
       : new Date();
+    const calendarBaseDate = historyCalendarMonth ??
+      (Number.isFinite(latestDate.getTime()) ? latestDate : new Date());
+    const moveCalendarMonth = (direction: -1 | 1) => {
+      setHistoryCalendarMonth((previous) => {
+        const base = previous ?? calendarBaseDate;
+        return moveRedemptionHistoryMonth(base, direction);
+      });
+    };
 
     const calendarYear = calendarBaseDate.getFullYear();
     const calendarMonth = calendarBaseDate.getMonth();
@@ -3487,6 +3503,9 @@ export function BusinessExperience({
                 <Text variant="bodySmall" color="textMuted">
                   Original end: {formatDate(subscription.endDate)}
                 </Text>
+                {subscription.subscriptionNumber ? (
+                  <CustomerMembershipNumber key={subscription.id} number={subscription.subscriptionNumber} />
+                ) : null}
                 <MembershipAgreementHistoryLink
                   agreementText={
                     acceptedAgreements.find(
@@ -3982,13 +4001,34 @@ export function BusinessExperience({
                 Activity
               </Text>
 
-              <Text
-                variant="caption"
-                color="textMuted"
-                style={{ marginTop: 3 }}
-              >
-                {monthLabel}
-              </Text>
+              <View style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                marginTop: theme.spacing.sm,
+              }}>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Previous month"
+                  testID="history-calendar-previous"
+                  onPress={() => moveCalendarMonth(-1)}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Ionicons name="chevron-back" size={22} color={theme.colors.primary} />
+                </Pressable>
+                <Text variant="bodyStrong" color="text" accessibilityLiveRegion="polite">
+                  {monthLabel}
+                </Text>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Next month"
+                  testID="history-calendar-next"
+                  onPress={() => moveCalendarMonth(1)}
+                  style={{ minWidth: 44, minHeight: 44, alignItems: "center", justifyContent: "center" }}
+                >
+                  <Ionicons name="chevron-forward" size={22} color={theme.colors.primary} />
+                </Pressable>
+              </View>
             </View>
 
             <View style={{ flexDirection: "row" }}>
@@ -4995,6 +5035,7 @@ export function BusinessExperience({
                     }}
                     onPress={() => {
                       setHistorySubscriptionId(null);
+                      setHistoryCalendarMonth(null);
                       setShowAllHistory(false);
                     }}
                     style={{
@@ -5053,6 +5094,7 @@ export function BusinessExperience({
                       onPress={() => {
                         if (historySelector) {
                           setHistorySubscriptionId(m.subscription.id);
+                          setHistoryCalendarMonth(null);
                           setShowAllHistory(false);
                         }
                         onSelectSubscription(m.subscription.id);
@@ -5323,6 +5365,31 @@ export function BusinessExperience({
 /* ---------------------------------------------------------------------- */
 /* Helpers                                                                */
 /* ---------------------------------------------------------------------- */
+
+function CustomerMembershipNumber({ number }: { number: string }) {
+  const [copyStatus, setCopyStatus] = useState<"idle" | "copied" | "unavailable">("idle");
+  const copy = async () => {
+    try {
+      const copied = await Clipboard.setStringAsync(number);
+      setCopyStatus(copied ? "copied" : "unavailable");
+    } catch {
+      setCopyStatus("unavailable");
+    }
+  };
+  return (
+    <View style={{ gap: 4, alignItems: "flex-start" }} testID="customer-membership-number">
+      <Text variant="caption" color="textMuted">Membership number</Text>
+      <Text variant="bodyStrong" selectable>{number}</Text>
+      <Button label={copyStatus === "copied" ? "Copied" : "Copy membership number"}
+        size="sm" variant="outline" onPress={() => void copy()} />
+      {copyStatus === "unavailable" ? (
+        <Text variant="caption" color="textMuted" accessibilityLiveRegion="polite">
+          Copy is unavailable. Select the membership number to copy it manually.
+        </Text>
+      ) : null}
+    </View>
+  );
+}
 
 function InfoRow({
   icon,

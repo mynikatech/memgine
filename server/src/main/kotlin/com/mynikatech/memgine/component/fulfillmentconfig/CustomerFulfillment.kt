@@ -88,7 +88,8 @@ data class CustomerFulfillmentReview(
     val expectedCollectionAt: String,
     val collectionWindowEndsAt: String,
     val schedulingSupported: Boolean,
-    val quote: CounterRedemptionQuoteDto
+    val quote: CounterRedemptionQuoteDto,
+    val collectionAvailability: List<CollectionStartRange>? = null
 )
 
 @Serializable
@@ -154,7 +155,7 @@ class CustomerFulfillmentService(
     }
 
     fun review(org: String, actor: String, request: CustomerFulfillmentRequest): CustomerFulfillmentReview = database {
-        prepare(org, actor, request).review
+        prepare(org, actor, request, includeAvailability = true).review
     }
 
     fun submit(org: String, actor: String, request: CustomerFulfillmentRequest): CustomerFulfillmentSubmission = database {
@@ -343,7 +344,7 @@ class CustomerFulfillmentService(
         val counterPaymentProvider: String?
     )
 
-    private fun prepare(org: String, actor: String, request: CustomerFulfillmentRequest): Prepared {
+    private fun prepare(org: String, actor: String, request: CustomerFulfillmentRequest, includeAvailability: Boolean = false): Prepared {
         requireAdvanceJourney(request)
         val selection = request.selection
         val context = sql.quoteContext(org, request.storeId, selection.subscriptionId, actor)
@@ -371,12 +372,27 @@ class CustomerFulfillmentService(
         val latest = now.plusSeconds(policy.minutes("maximumHorizonMinutes") * 60)
         val supportsScheduling = policy.string("collectionPolicy") == "ASAP_OR_SCHEDULED"
         val hours = policy["collectionHours"] as? JsonObject
-        val windowSeconds = policy.minutes("collectionWindowMinutes") * 60
+        val windowMinutes = policy.minutes("collectionWindowMinutes")
+        val windowSeconds = windowMinutes * 60
+        val hoursByDay = hours?.let { configured ->
+            DayOfWeek.values().associateWith { day ->
+                (configured[day.name] as? JsonArray).orEmpty().mapNotNull { element ->
+                    val window = element as? JsonObject ?: return@mapNotNull null
+                    val start = window.string("start")?.let(::collectionMinute) ?: return@mapNotNull null
+                    val end = window.string("end")?.let(::collectionMinute) ?: return@mapNotNull null
+                    CollectionHoursWindow(start, end)
+                }
+            }
+        }
+        fun available(date: LocalDate? = null) = CollectionAvailability.ranges(
+            earliest, latest, zone, windowMinutes, hoursByDay, date
+        ) { withinCollectionHours(it, it.plusSeconds(windowSeconds), zone, hours) }
         val collection = if (request.collectionLocalTime != null) {
             if (!supportsScheduling) throw BadRequestException("Scheduled collection is unavailable")
             parseLocalCollection(request.collectionLocalTime, zone).also {
                 if (it < earliest || it > latest || !withinCollectionHours(it, it.plusSeconds(windowSeconds), zone, hours)) {
-                    throw BadRequestException("Choose an available collection time")
+                    val date = it.atZone(zone).toLocalDate()
+                    throw BadRequestException(CollectionAvailability.validationMessage(date, available(date), zone))
                 }
             }
         } else {
@@ -389,7 +405,8 @@ class CustomerFulfillmentService(
         return Prepared(rows, CustomerFulfillmentReview(
             policy.string("customerLabel") ?: "Order", "ORDER", "ADVANCE", if (payNow) "PAY_NOW" else "PAY_AT_COUNTER",
             context.getValue("storeName").jsonPrimitive.content, zone.id, collection.toString(),
-            collection.plusSeconds(windowSeconds).toString(), supportsScheduling, quote
+            collection.plusSeconds(windowSeconds).toString(), supportsScheduling, quote,
+            if (includeAvailability && supportsScheduling) available() else null
         ), if (request.collectionLocalTime != null) collection else now.plusSeconds((preparation + checkoutMinutes) * 60),
             policy, counterPaymentProvider)
     }
@@ -427,6 +444,11 @@ class CustomerFulfillmentService(
             val close = window.string("end") ?: return@any false
             time >= start && time < close && end.toLocalTime().toString().take(5) <= close
         }
+    }
+
+    private fun collectionMinute(value: String): Int? {
+        if (value == "24:00") return 1440
+        return runCatching { LocalTime.parse(value) }.getOrNull()?.let { it.hour * 60 + it.minute }
     }
 
     private fun JsonObject.string(key: String) = (get(key) as? JsonPrimitive)?.contentOrNull

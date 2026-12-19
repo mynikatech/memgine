@@ -57,6 +57,8 @@ export type CounterOrder = {
   paymentState: string;
   paymentMethod?: string | null;
   customerName?: string | null;
+  customerPhoneLast4?: string | null;
+  membershipNumberLast4?: string | null;
   subtotalMinor?: number | null;
   discountMinor?: number | null;
   taxMinor?: number | null;
@@ -148,6 +150,7 @@ export type CounterOrderFilters = {
   search: string;
   pickupDate?: string;
   offset: number;
+  expectedOrderId?: ID;
 };
 export type CounterPickupVerification =
   | {
@@ -656,6 +659,7 @@ export class CounterApi {
     });
     if (filters.search.trim()) params.set("search", filters.search.trim());
     if (filters.pickupDate) params.set("pickupDate", filters.pickupDate);
+    if (filters.expectedOrderId) params.set("expectedOrderId", filters.expectedOrderId);
     return httpClient.get(`${this.query(ctx, "orders")}&${params}`);
   }
 
@@ -735,7 +739,7 @@ export class CounterApi {
   requestOrderPickupOtp(
     ctx: CounterContext,
     orderId: ID,
-  ): Promise<ApiResult<{ challengeId: string }>> {
+  ): Promise<ApiResult<{ challengeId: string; devCode?: string | null }>> {
     return httpClient.post(
       this.query(
         ctx,

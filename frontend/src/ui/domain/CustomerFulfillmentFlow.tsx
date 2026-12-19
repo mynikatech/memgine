@@ -42,7 +42,9 @@ import {
 } from "@/src/core/services/native-collect-return";
 import { storage } from "@/src/utils/storage";
 import type { ApiResult } from "@/src/data/api/result";
-import { Badge, Button, Card, Input, Modal, Text } from "@/src/ui";
+import { Badge, Button, Card, Modal, Text } from "@/src/ui";
+import { CollectionDateTimeInput, useCollectionClock } from "./CollectionDateTimeInput";
+import { customerCollectionLocalTime, defaultFutureCollectionTime, futureCollectionTimeError, collectionAvailabilityError, loadCustomerCollectionQuote } from "./collection-extension";
 import { useAuth, useTheme } from "@/src/providers";
 import { fulfillmentPickupCache } from "@/src/core/services/fulfillment-pickup-cache";
 import { QrPlaceholder } from "./QrPlaceholder";
@@ -1378,6 +1380,7 @@ export function CustomerFulfillmentReviewPage({
     request.collectionLocalTime ?? "",
   );
   const [scheduled, setScheduled] = useState(!!request.collectionLocalTime);
+  const collectionClock = useCollectionClock(scheduled);
   const [quotedTime, setQuotedTime] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<string>();
@@ -1398,17 +1401,28 @@ export function CustomerFulfillmentReviewPage({
       setCounterConflict(false);
       setNeedsReview(true);
       try {
-        const result = await read(
-          api.fulfillmentQuote(organizationId, {
+        const result = await loadCustomerCollectionQuote(
+          time,
+          (normalized) => read(api.fulfillmentQuote(organizationId, {
             ...request,
-            collectionLocalTime: time,
-          }),
+            collectionLocalTime: normalized,
+          })),
+          (error) => active.current && !isCounterQrConflict(error),
         );
         if (active.current) {
-          setReview(result);
-          setQuotedTime(time);
-          setNeedsReview(false);
-          quotedTimeCallback.current?.(time);
+          setReview(result.review);
+          if (result.kind === "availability") {
+            // Retain the requested time and URL. The ASAP response only restores
+            // editable availability; it cannot authorize placing the order.
+            setQuotedTime(undefined);
+            setNeedsReview(true);
+            setFailure(result.error instanceof Error
+              ? result.error.message : "Choose another pickup time.");
+          } else {
+            setQuotedTime(result.time);
+            setNeedsReview(false);
+            quotedTimeCallback.current?.(result.time);
+          }
         }
       } catch (error) {
         if (active.current)
@@ -1433,12 +1447,27 @@ export function CustomerFulfillmentReviewPage({
     };
   }, [getQuote, request.collectionLocalTime]);
 
-  const applyTime = scheduled ? collection.trim() : undefined;
+  const applyTime = scheduled ? customerCollectionLocalTime(collection) : undefined;
+  const collectionError = scheduled && review
+    ? futureCollectionTimeError(collection, review.timezone, collectionClock) ??
+      collectionAvailabilityError(collection, review.collectionAvailability)
+    : undefined;
+  const checkPickupTime = () => {
+    const error = scheduled && review
+      ? futureCollectionTimeError(collection, review.timezone) ??
+        collectionAvailabilityError(collection, review.collectionAvailability)
+      : undefined;
+    if (scheduled && (!applyTime || error)) {
+      setFailure(error ?? "Choose a valid future pickup date and time (Store time).");
+      return;
+    }
+    void getQuote(applyTime);
+  };
   const currentQuote =
     !!review &&
     !needsReview &&
     applyTime === quotedTime &&
-    (!scheduled || !!applyTime);
+    (!scheduled || (!!applyTime && !collectionError));
   const quote = review?.quote;
   const money = (amount: number) =>
     formatTransactionMoney(amount, quote?.currencyCode) ?? "Amount unavailable";
@@ -1447,6 +1476,14 @@ export function CustomerFulfillmentReviewPage({
   const confirm = async () => {
     if (!quote || !currentQuote || inFlight.current || confirmed.current)
       return;
+    const error = scheduled
+      ? futureCollectionTimeError(collection, review?.timezone) ??
+        collectionAvailabilityError(collection, review?.collectionAvailability)
+      : undefined;
+    if (error) {
+      setFailure(error);
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setFailure(undefined);
@@ -1559,7 +1596,8 @@ export function CustomerFulfillmentReviewPage({
                       </Text>
                     ) : null}
                     <Text variant="bodySmall">
-                      Pickup{" "}
+                      {scheduled && needsReview && quotedTime === undefined
+                        ? "Earliest available pickup" : "Pickup"}{" "}
                       {localTime(review.expectedCollectionAt, review.timezone)}{" "}
                       –{" "}
                       {localTime(
@@ -1648,7 +1686,7 @@ export function CustomerFulfillmentReviewPage({
                         : "Pay online"}
                   </Text>
                 </Card>
-                {review.schedulingSupported ? (
+                {review.schedulingSupported || scheduled ? (
                   <>
                     <Button
                       variant="outline"
@@ -1657,16 +1695,31 @@ export function CustomerFulfillmentReviewPage({
                       disabled={busy}
                       onPress={() => {
                         setScheduled(!scheduled);
-                        if (scheduled && quotedTime) void getQuote();
+                        if (scheduled) void getQuote();
+                        if (!scheduled) {
+                          setCollection(defaultFutureCollectionTime(
+                            review.expectedCollectionAt, review.timezone,
+                          ));
+                        }
                       }}
                     />
-                    {scheduled ? (
-                      <Input
-                        label={`Pickup date and time (${review.timezone})`}
-                        placeholder="YYYY-MM-DD HH:MM"
+                    {scheduled && review.schedulingSupported ? (
+                      <CollectionDateTimeInput
+                        label="Pickup date and time"
+                        timezone={review.timezone}
                         value={collection}
-                        onChangeText={setCollection}
+                        disabled={busy}
+                        now={collectionClock}
+                        availability={review.collectionAvailability}
+                        onChange={(value) => {
+                          setCollection(value);
+                          setFailure(undefined);
+                        }}
                       />
+                    ) : scheduled ? (
+                      <Text variant="bodySmall" color="danger">
+                        Scheduled pickup is unavailable. Switch to ASAP to continue.
+                      </Text>
                     ) : null}
                   </>
                 ) : null}
@@ -1676,19 +1729,32 @@ export function CustomerFulfillmentReviewPage({
                     label={
                       needsReview ? "Review updated quote" : "Check pickup time"
                     }
-                    disabled={busy || (scheduled && !applyTime)}
-                    onPress={() => void getQuote(applyTime)}
+                    disabled={busy || (scheduled && (!review.schedulingSupported || !applyTime || !!collectionError))}
+                    onPress={checkPickupTime}
                   />
                 ) : null}
               </>
             }
           />
         ) : (
-          <Button
-            label={busy ? "Loading quote…" : "Try quote again"}
-            disabled={busy}
-            onPress={() => void getQuote(applyTime)}
-          />
+          <>
+            <Button
+              label={busy ? "Loading quote…" : scheduled ? "Reload pickup times" : "Try quote again"}
+              disabled={busy}
+              onPress={() => void getQuote(scheduled ? collection : undefined)}
+            />
+            {scheduled ? (
+              <Button
+                label="Switch to ASAP"
+                variant="outline"
+                disabled={busy}
+                onPress={() => {
+                  setScheduled(false);
+                  void getQuote();
+                }}
+              />
+            ) : null}
+          </>
         )}
         {renderRedemptionMethods?.(
           currentQuote ? review : undefined,
@@ -1956,6 +2022,7 @@ export function CustomerFulfillmentDetails({
   const [failure, setFailure] = useState<string>();
   const [proposed, setProposed] = useState("");
   const [requestingChange, setRequestingChange] = useState(false);
+  const proposedClock = useCollectionClock(requestingChange);
   const [requestingCancellation, setRequestingCancellation] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pullRefreshing, setPullRefreshing] = useState(false);
@@ -2738,23 +2805,36 @@ export function CustomerFulfillmentDetails({
             {item.canRequestCollectionChange ? (
               requestingChange ? (
                 <>
-                  <Input
-                    label={`Requested pickup time (${item.timezone ?? "Store time"})`}
-                    placeholder="YYYY-MM-DD HH:MM"
+                  <CollectionDateTimeInput
+                    label="Requested pickup time"
+                    timezone={item.timezone}
                     value={proposed}
-                    onChangeText={setProposed}
+                    disabled={busy}
+                    now={proposedClock}
+                    onChange={setProposed}
                   />
                   <Button
                     label="Send pickup change request"
-                    disabled={busy || !proposed.trim()}
-                    onPress={() => void requestChange(proposed.trim())}
+                    disabled={busy || !!futureCollectionTimeError(proposed, item.timezone, proposedClock)}
+                    onPress={() => {
+                      const time = customerCollectionLocalTime(proposed);
+                      const error = futureCollectionTimeError(proposed, item.timezone);
+                      if (error) setFailure(error);
+                      else if (time) void requestChange(time);
+                    }}
                   />
                 </>
               ) : (
                 <Button
                   label="Request a different pickup time"
                   variant="outline"
-                  onPress={() => setRequestingChange(true)}
+                  disabled={busy}
+                  onPress={() => {
+                    setProposed(defaultFutureCollectionTime(
+                      item.expectedCollectionAt, item.timezone,
+                    ));
+                    setRequestingChange(true);
+                  }}
                 />
               )
             ) : null}

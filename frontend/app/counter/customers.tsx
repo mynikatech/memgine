@@ -18,6 +18,7 @@ import type {
 import { services } from "@/src/core";
 import { APP_ROUTES } from "@/src/constants/navigation";
 import { useBusiness, useTranslation } from "@/src/providers";
+import { matchesCounterCustomer } from "@/src/ui/domain/counter-customer-search";
 import { useCounterSession } from "@/src/core/services/counter-session-context";
 import { Screen } from "@/src/layout";
 import {
@@ -301,32 +302,10 @@ export default function StaffCustomers() {
     }, [loadCustomers, validContext]),
   );
 
-  const filteredRows = React.useMemo(() => {
-    const value = search.trim().toLowerCase();
-
-    if (!value) {
-      return rows;
-    }
-
-    return rows.filter(({ user }) => {
-      const name =
-        `${user.displayName ?? ""} ${user.firstName ?? ""} ${user.middleName ?? ""} ${user.lastName ?? ""}`.toLowerCase();
-
-      const phone =
-        `${user.primaryPhone.callingCode ?? ""} ${user.primaryPhone.number ?? ""}`.toLowerCase();
-      const phoneDigits = phone.replace(/\D/g, "").slice(-10);
-      const searchDigits = value.replace(/\D/g, "").slice(-10);
-
-      const email = user.primaryEmail?.toLowerCase() ?? "";
-
-      return (
-        name.includes(value) ||
-        phone.includes(value) ||
-        email.includes(value) ||
-        (searchDigits.length > 0 && phoneDigits.includes(searchDigits))
-      );
-    });
-  }, [rows, search]);
+  const filteredRows = React.useMemo(
+    () => rows.filter((row) => matchesCounterCustomer(row, search)),
+    [rows, search],
+  );
 
   const selectedRow = selectedCustomerId
     ? rows.find((row) => row.user.id === selectedCustomerId)
@@ -395,6 +374,7 @@ export default function StaffCustomers() {
                     activeSubscriptionEntityStatusId),
             )
             .map((subscription) => ({
+              reference: subscription.subscriptionNumber || subscription.id,
               tier: item.membershipNamesBySubscriptionId[
                 subscription.id
               ]?.trim(),
@@ -406,7 +386,7 @@ export default function StaffCustomers() {
                   subscription.id
                 ]?.displayName?.trim(),
             }))
-            .filter((membership) => membership.tier || membership.product);
+            .filter((membership) => membership.reference || membership.tier || membership.product);
 
           return memberships.length > 0 ? (
             <View style={{ gap: 8 }}>
@@ -424,6 +404,7 @@ export default function StaffCustomers() {
                       {membership.product}
                     </Text>
                   ) : null}
+                  <Text variant="caption" color="textMuted">{membership.reference}</Text>
                 </View>
               ))}
             </View>
@@ -631,6 +612,15 @@ export default function StaffCustomers() {
 
                     <View style={styles.infoRow}>
                       <Text variant="bodySmall" color="textMuted">
+                        Membership number
+                      </Text>
+                      <Text variant="bodySmall" color="text">
+                        {subscription.subscriptionNumber || subscription.id}
+                      </Text>
+                    </View>
+
+                    <View style={styles.infoRow}>
+                      <Text variant="bodySmall" color="textMuted">
                         Start date
                       </Text>
 
@@ -777,7 +767,7 @@ export default function StaffCustomers() {
         <TextInput
           value={search}
           onChangeText={setSearch}
-          placeholder="Search by name, phone or email"
+          placeholder="Search by name, phone, email or membership ID"
           placeholderTextColor="#888"
           style={styles.searchInput}
           autoCapitalize="none"

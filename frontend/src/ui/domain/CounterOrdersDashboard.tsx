@@ -16,7 +16,9 @@ import {
 } from "react-native";
 
 import { formatTransactionMoney } from "@/src/core/domain/savings-display";
-import { collectionExtensionLocalTime } from "./collection-extension";
+import { services, type CountryReference } from "@/src/core";
+import { defaultFutureCollectionTime, futureCollectionTimeError, validCollectionLocalTime } from "./collection-extension";
+import { CollectionDateTimeInput, useCollectionClock } from "./CollectionDateTimeInput";
 import { ProductThumbnail } from "./BenefitItem";
 import {
   CounterApi,
@@ -57,6 +59,8 @@ import {
   CounterPickupLookup,
   type CounterPickupMatch,
 } from "./CounterPickupLookup";
+
+import { counterAssistedCredential, counterAssistedPhoneWithCountry, type AssistedVerificationMethod } from "./counter-pickup-model";
 
 const api = new CounterApi();
 const statusLabels = {
@@ -970,8 +974,8 @@ export function CounterOrdersDashboard({
               >
                 <View style={{ flex: 1, minWidth: 0 }}>
                   <Input
-                    label="Order reference"
-                    placeholder="Search orders"
+                    label="Search orders"
+                    placeholder="Name, phone, order or membership ID"
                     value={searchDraft}
                     onChangeText={setSearchDraft}
                     maxLength={64}
@@ -1075,7 +1079,7 @@ export function CounterOrdersDashboard({
       selectedOrder &&
       lifecycle?.canAuthorizeCollection ? (
         <CounterOrderVerification
-          key={selectedOrder.id}
+          key={`${selectedOrder.id}:${verificationMode}`}
           context={context}
           order={selectedOrder}
           mode={verificationMode}
@@ -1484,20 +1488,52 @@ export function CounterOrderVerification({
   onVerified: () => void;
 }) {
   const [challenge, setChallenge] = useState<string>();
+  const [devCode, setDevCode] = useState<string>();
+  const [countries, setCountries] = useState<CountryReference[]>([]);
+  const [countryId, setCountryId] = useState("");
+  useEffect(() => {
+    if (mode !== "assisted") return;
+    let active = true;
+    void services.referenceData.listCountries().then(rows => {
+      if (active) setCountries(rows.filter(country => !!country.callingCode));
+    }).catch(() => { /* International number entry remains available. */ });
+    return () => { active = false; };
+  }, [mode]);
   const [entry, setEntry] = useState("");
+  const [assistedMethod, setAssistedMethod] = useState<AssistedVerificationMethod>("phone");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const inFlight = useRef(false);
-  const submit = async () => {
+  const selectMethod = (method: AssistedVerificationMethod) => {
+    if (method === assistedMethod) return;
+    setAssistedMethod(method);
+    setEntry("");
+    setError(undefined);
+  };
+  const submit = async (resend = false) => {
     if (inFlight.current || !order.lifecycle) return;
+    const assistedCredential = mode === "assisted"
+      ? counterAssistedCredential(assistedMethod, entry) ?? (assistedMethod === "phone"
+          ? counterAssistedPhoneWithCountry(entry, countries.find(country => country.id === countryId)?.callingCode)
+          : undefined)
+      : undefined;
+    if (mode === "assisted" && !assistedCredential) {
+      setError(assistedMethod === "phone"
+        ? "Enter the complete registered phone number. Select its country or include the international calling code."
+        : "Enter the complete membership code.");
+      return;
+    }
     inFlight.current = true;
     setBusy(true);
     setError(undefined);
     try {
-      if (mode === "phone" && !challenge) {
+      if (mode === "phone" && (!challenge || resend)) {
         const result = await api.requestOrderPickupOtp(context, order.id);
-        if (result.success) setChallenge(result.data.challengeId);
-        else setError(result.error.message);
+        if (result.success) {
+          setChallenge(result.data.challengeId);
+          setDevCode(result.data.devCode ?? undefined);
+          setEntry("");
+        } else setError(result.error.message);
         return;
       }
       setEntry("");
@@ -1514,7 +1550,7 @@ export function CounterOrderVerification({
             order.id,
             order.lifecycle.version,
             "assisted",
-            entry.trim(),
+            assistedCredential!,
           );
       if (result.success) onVerified();
       else setError(result.error.message);
@@ -1538,29 +1574,55 @@ export function CounterOrderVerification({
     >
       <View style={{ gap: 8 }}>
         <Text variant="bodyStrong">{order.reference}</Text>
+        {order.customerName ? <Text>{order.customerName}</Text> : null}
+        {order.customerPhoneLast4 ? <Text variant="caption" color="textMuted">Registered phone · ••••{order.customerPhoneLast4}</Text> : null}
+        {order.membershipNumberLast4 ? <Text variant="caption" color="textMuted">Membership code · ••••{order.membershipNumberLast4}</Text> : null}
+        {order.items.length ? <Text variant="caption" color="textMuted">{order.items.slice(0, 3).map(item => `${item.quantity} × ${item.name}`).join(" · ")}{order.items.length > 3 ? ` · +${order.items.length - 3} more` : ""}</Text> : null}
+        {order.totalMinor != null ? <Text variant="caption" color="textMuted">Order total · {formatTransactionMoney(order.totalMinor, order.currencyCode)}</Text> : null}
+        <Text variant="caption" color="textMuted">{order.lifecycle ? lifecyclePaymentLabels[order.lifecycle.payment] : paymentLabels[order.paymentState] ?? "Payment unconfirmed"}</Text>
         {mode === "phone" ? (
           <Text>
             {challenge
-              ? "Enter the code sent to the customer."
+              ? devCode ? "Mock delivery is enabled. Enter the development code." : "Enter the code sent to the customer."
               : "Send a code to the customer's verified phone."}
           </Text>
         ) : (
           <Text>
-            Confirm the customer&apos;s identity and ask them for the membership
-            number associated with this order.
+            Confirm the customer&apos;s identity. Ask for the registered phone number
+            or the membership code associated with this order.
           </Text>
         )}
+        {mode === "assisted" ? (
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+            <Button label="Phone number" size="sm"
+              variant={assistedMethod === "phone" ? "primary" : "outline"}
+              disabled={busy} onPress={() => selectMethod("phone")} />
+            <Button label="Membership code" size="sm"
+              variant={assistedMethod === "membership" ? "primary" : "outline"}
+              disabled={busy} onPress={() => selectMethod("membership")} />
+          </View>
+        ) : null}
+        {mode === "assisted" && assistedMethod === "phone" ? (
+          <View style={{ gap: 6 }}>
+            {countries.length > 0 ? <ReferenceSelect label="Country for local phone number" value={countryId}
+              items={countries} placeholder="Select country (optional)" disabled={busy}
+              renderItemLabel={country => `${country.name} (${country.callingCode ?? ""})`}
+              onChange={id => { setCountryId(id); setError(undefined); }} /> : null}
+          </View>
+        ) : null}
+        {mode === "phone" && challenge && devCode ? <Text variant="caption">Dev code: {devCode}</Text> : null}
         {mode === "assisted" || challenge ? (
           <Input
-            label={challenge ? "Verification code" : "Membership number"}
+            label={challenge ? "Verification code" : assistedMethod === "phone" ? "Registered phone number" : "Membership code"}
+            placeholder={!challenge && assistedMethod === "phone" ? countryId ? "Complete phone number" : "+1 (416) 555-0123" : undefined}
             value={entry}
-            onChangeText={setEntry}
-            secureTextEntry
+            onChangeText={(value) => { setEntry(value); setError(undefined); }}
+            secureTextEntry={!!challenge || assistedMethod === "membership"}
             editable={!busy}
             autoCorrect={false}
             autoCapitalize="none"
-            keyboardType={challenge ? "number-pad" : "default"}
-            maxLength={challenge ? 8 : 64}
+            keyboardType={challenge ? "number-pad" : assistedMethod === "phone" ? "phone-pad" : "default"}
+            maxLength={challenge ? 8 : assistedMethod === "phone" ? 33 : 64}
           />
         ) : null}
         {error ? (
@@ -1581,6 +1643,10 @@ export function CounterOrderVerification({
           }
           onPress={() => void submit()}
         />
+        {mode === "phone" && challenge ? (
+          <Button label="Resend code" variant="outline" size="sm" disabled={busy}
+            onPress={() => void submit(true)} />
+        ) : null}
       </View>
     </Modal>
   );
@@ -1687,7 +1753,7 @@ export function CounterOrderQueue({
           <StateView
             kind="empty"
             title="No matching orders"
-            message="Change the Store, status, reference or pickup date."
+            message="Change the Store, status, search term or pickup date."
             testID="counter-orders-empty"
           />
         ) : (
@@ -1762,6 +1828,15 @@ export function CounterOrderQueue({
                     tone={order.status === "READY" ? "success" : "neutral"}
                   />
                 </View>
+                {order.customerName ? (
+                  <Text variant="bodySmall">{order.customerName}</Text>
+                ) : null}
+                {order.customerPhoneLast4 || order.membershipNumberLast4 ? (
+                  <Text variant="caption" color="textMuted">
+                    {[order.customerPhoneLast4 && `Phone ••••${order.customerPhoneLast4}`,
+                      order.membershipNumberLast4 && `Membership ••••${order.membershipNumberLast4}`].filter(Boolean).join(" · ")}
+                  </Text>
+                ) : null}
                 <View style={{ gap: 6 }}>
                   {order.items.length ? (
                     order.items.map((item) => (
@@ -1955,8 +2030,9 @@ function CollectionExtension({
   onUpdated: () => void;
 }) {
   const [action, setAction] = useState<"APPROVE" | "REJECT" | "EXTEND">();
-  const [date, setDate] = useState<string>();
-  const [time, setTime] = useState("");
+  const [collection, setCollection] = useState("");
+  const collectionClock = useCollectionClock(action === "EXTEND");
+  const timezone = order.collectionExtension?.timezone ?? order.timezone;
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -1971,9 +2047,10 @@ function CollectionExtension({
       setError("Enter a reason of 5 to 500 characters.");
       return;
     }
-    const localTime = collectionExtensionLocalTime(date, time);
-    if (action === "EXTEND" && !localTime) {
-      setError("Enter a valid date and time in HH:MM format.");
+    const localTime = validCollectionLocalTime(collection);
+    const collectionError = action === "EXTEND" ? futureCollectionTimeError(collection, timezone) : undefined;
+    if (action === "EXTEND" && (!localTime || collectionError)) {
+      setError(collectionError ?? "Select a valid collection date and time.");
       return;
     }
     lock.current = true;
@@ -2047,6 +2124,8 @@ function CollectionExtension({
           variant="outline"
           onPress={() => {
             setReason("");
+            setError(undefined);
+            setCollection(defaultFutureCollectionTime(order.pickupAt, timezone));
             setAction("EXTEND");
           }}
         />
@@ -2078,24 +2157,14 @@ function CollectionExtension({
                 )}
               </Text>
             ) : (
-              <>
-                <Text>
-                  Store timezone ·{" "}
-                  {order.collectionExtension?.timezone ?? order.timezone}
-                </Text>
-                <DateInput
-                  label="Collection date"
-                  value={date}
-                  onChange={setDate}
-                />
-                <Input
-                  label="Collection time (HH:MM)"
-                  value={time}
-                  onChangeText={setTime}
-                  placeholder="14:30"
-                  maxLength={5}
-                />
-              </>
+              <CollectionDateTimeInput
+                label="New collection date and time"
+                timezone={timezone}
+                value={collection}
+                disabled={busy}
+                now={collectionClock}
+                onChange={setCollection}
+              />
             )}
             {action !== "APPROVE" ? (
               <Input
@@ -2108,7 +2177,7 @@ function CollectionExtension({
             {error ? <Text color="danger">{error}</Text> : null}
             <Button
               label={busy ? "Updating…" : "Confirm"}
-              disabled={busy}
+              disabled={busy || (action === "EXTEND" && !!futureCollectionTimeError(collection, timezone, collectionClock))}
               onPress={() => void submit()}
             />
           </View>

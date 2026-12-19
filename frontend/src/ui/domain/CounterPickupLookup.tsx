@@ -4,8 +4,9 @@ import { Modal as NativeModal, Platform, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { CounterApi, type CounterContext } from "@/src/data/api/counter-api";
 import { useTheme } from "@/src/providers";
+import { CounterOrderSearch } from "./CounterOrderSearch";
 import { Button, Card, Input, Modal, Text } from "@/src/ui";
-import { createPickupAttemptGate, pickupLookupMessage, pickupOrderReference, pickupQrReference, requestPickupCameraAccess } from "./counter-pickup-model";
+import { createPickupAttemptGate, pickupLookupMessage, pickupQrReference, requestPickupCameraAccess } from "./counter-pickup-model";
 
 const api = new CounterApi();
 
@@ -26,7 +27,6 @@ export function CounterPickupLookup({ mode, context, storeName, expectedOrderId,
   const [notice, setNotice] = useState<string>();
   const [error, setError] = useState<string>();
   const [qrInput, setQrInput] = useState("");
-  const [orderInput, setOrderInput] = useState("");
   const [pickupCode, setPickupCode] = useState("");
   const live = useRef(false);
   const awaitingPermission = useRef(false);
@@ -56,30 +56,28 @@ export function CounterPickupLookup({ mode, context, storeName, expectedOrderId,
     setCamera(true);
   };
 
-  const submit = async (kind: "qr" | "reference", raw: string, source: "manual" | "camera" = "manual") => {
+  const submitQr = async (raw: string, source: "manual" | "camera" = "manual") => {
     if (!gate.begin(source)) return;
     setCamera(false);
     setError(undefined);
     setBusy(true);
-    if (kind === "qr") setQrInput("");
+    setQrInput("");
     try {
-      const value = kind === "qr" ? pickupQrReference(raw) : pickupOrderReference(raw);
+      const value = pickupQrReference(raw);
       if (!value) {
-        setError(kind === "qr" ? "Unsupported pickup QR. Scan the QR from the customer's order. Use Counter redemption for membership QRs." :
-          "Enter the order reference shown on the customer's order.");
+        setError("Unsupported pickup QR. Scan the QR from the customer's order. Use Counter redemption for membership QRs.");
         return;
       }
-      const result = kind === "qr" ? await api.verifyPickupQr(context, value) : await api.lookupPickupOrderReference(context, value);
+      const result = await api.verifyPickupQr(context, value);
       if (!live.current) return;
       if (!result.success) { setError(pickupLookupMessage(result.error.code)); return; }
       const match = result.data;
-      if ((match.code === "VERIFIED" || match.code === "LOCATED") && match.orderId) {
+      if (match.code === "VERIFIED" && match.orderId) {
         if (expectedOrderId && match.orderId !== expectedOrderId) {
           setError("This pickup QR belongs to a different order. Ask for the QR for the selected order.");
           return;
         }
-        onMatch({ orderId: match.orderId, kind: match.code === "VERIFIED" ? "verified" : "reference" },
-          match.code === "VERIFIED" && kind === "qr" ? value : undefined);
+        onMatch({ orderId: match.orderId, kind: "verified" }, value);
       } else setError(pickupLookupMessage(match.code));
     } catch {
       if (live.current) setError("Could not complete pickup lookup. Try again.");
@@ -121,7 +119,7 @@ export function CounterPickupLookup({ mode, context, storeName, expectedOrderId,
       {camera ? <>
         <View style={{ width: "100%", height: web ? 250 : 300, overflow: "hidden", borderRadius: theme.radius.md }}>
           <CameraView style={{ flex: 1 }} facing="back" barcodeScannerSettings={{ barcodeTypes: ["qr"] }}
-            onBarcodeScanned={({ data }) => { void submit("qr", data, "camera"); }}
+            onBarcodeScanned={({ data }) => { void submitQr(data, "camera"); }}
             onMountError={() => {
               gate.disarmCamera();
               setCamera(false);
@@ -144,14 +142,14 @@ export function CounterPickupLookup({ mode, context, storeName, expectedOrderId,
     <Card padding="md" elevation="none" style={{ gap: 8 }}>
       <Input label="Pickup QR reference" placeholder="Scan with a keyboard scanner or paste" value={qrInput}
         onChangeText={setQrInput} autoFocus={web} secureTextEntry autoCapitalize="none" autoCorrect={false} maxLength={128}
-        editable={!busy && !permissionPending} returnKeyType="go" onSubmitEditing={() => void submit("qr", qrInput)} />
-      <Button variant="outline" label="Verify pickup QR" disabled={busy || permissionPending || !qrInput.trim()} onPress={() => void submit("qr", qrInput)} />
+        editable={!busy && !permissionPending} returnKeyType="go" onSubmitEditing={() => void submitQr(qrInput)} />
+      <Button variant="outline" label="Verify pickup QR" disabled={busy || permissionPending || !qrInput.trim()} onPress={() => void submitQr(qrInput)} />
     </Card>
     {!expectedOrderId ? <Card padding="md" elevation="none" style={{ gap: 8 }}>
-      <Input label="Order reference" value={orderInput} onChangeText={setOrderInput} autoCorrect={false} maxLength={65}
-        editable={!busy && !permissionPending} returnKeyType="search" onSubmitEditing={() => void submit("reference", orderInput)} />
-      <Text variant="caption" color="textMuted">Order lookup identifies an order. It does not verify pickup.</Text>
-      <Button variant="outline" label="Find order" disabled={busy || permissionPending || !orderInput.trim()} onPress={() => void submit("reference", orderInput)} />
+      <CounterOrderSearch context={context} disabled={busy || permissionPending || camera}
+        onSelect={order => {
+          if (!busy && !permissionPending && !camera) onMatch({ orderId: order.id, kind: "reference" });
+        }} />
     </Card> : null}
   </View>;
 

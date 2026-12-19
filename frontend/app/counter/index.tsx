@@ -66,6 +66,7 @@ import {
   counterFinancialReviewAvailable,
 } from "@/src/ui/domain/counter-financial-state";
 import { CounterOrderVerification } from "@/src/ui/domain/CounterOrdersDashboard";
+import { CounterOrderSearch } from "@/src/ui/domain/CounterOrderSearch";
 
 const existingOrderApi = new CounterApi();
 
@@ -682,7 +683,9 @@ export default function StaffCounter() {
 
   // 309F: Verified pre-order on the existing Counter screen.
   const [pickupOrder, setPickupOrder] = useState<CounterOrder | null>(null);
-  const [orderReference, setOrderReference] = useState("");
+  const pickupSearchGeneration = useRef(0);
+  const pickupSearchOpening = useRef(false);
+  const phoneCustomerLookupInFlight = useRef(false);
   const [orderVerification, setOrderVerification] = useState<
     "phone" | "assisted"
   >();
@@ -874,10 +877,11 @@ export default function StaffCounter() {
    */
 
   const resetIdentity = useCallback(() => {
+    pickupSearchGeneration.current++;
+    if (pickupSearchOpening.current) { pickupSearchOpening.current = false; setBusy(false); }
     counterCheckout.clear();
 
     setPickupOrder(null);
-    setOrderReference("");
     setOrderVerification(undefined);
     setPickupError("");
     setPickupStatusNotice("");
@@ -1762,6 +1766,8 @@ export default function StaffCounter() {
   };
 
   const resetDynamicRedemption = () => {
+    pickupSearchGeneration.current++;
+    pickupSearchOpening.current = false;
     setPickupOrder(null);
     setPickupError("");
     setPickupStatusNotice("");
@@ -1887,7 +1893,6 @@ export default function StaffCounter() {
     resetDynamicRedemption();
     setOrderVerification(undefined);
     setMode("qr");
-    setOrderReference(reference);
     setBusy(true);
     setPickupError("");
     setPickupStatusNotice("");
@@ -1920,30 +1925,36 @@ export default function StaffCounter() {
     }
   };
 
-  const findPickupOrder = async () => {
-    if (!orderReference.trim() || busy) return;
-    Keyboard.dismiss();
+  const openSearchedPickupOrder = async (selected: CounterOrder) => {
+    if (busy || pickupSearchOpening.current || phoneCustomerLookupInFlight.current || scannerActive || qrScanInFlight.current || qrExecutionInFlight.current) return;
+    const context = counterContext();
+    if (selected.storeId !== context.storeId) return;
+    resetDynamicRedemption();
+    setOrderVerification(undefined);
+    setMode("qr");
+    const generation = ++pickupSearchGeneration.current;
+    pickupSearchOpening.current = true;
     setBusy(true);
-    setPickupError("");
     try {
-      const found = await existingOrderApi.lookupPickupOrderReference(
-        counterContext(),
-        orderReference.trim(),
-      );
-      if (!found.success) throw new Error(found.error.message);
-      if (found.data.code !== "LOCATED")
-        throw new Error("No matching order is available at this Store.");
-      await refreshPickupOrder(found.data.orderId);
+      // The authorized detail endpoint loads the selected exact order ID.
+      // Identification is read-only; verification and payment remain separate.
+      const result = await existingOrderApi.order(context, selected.id);
+      if (generation !== pickupSearchGeneration.current) return;
+      if (!result.success) throw new Error(result.error.message);
+      if (result.data.id !== selected.id || result.data.storeId !== context.storeId) {
+        throw new Error("The selected order is not available at this Store.");
+      }
+      setPickupOrder(result.data);
       setAlreadyVerifiedNotice(false);
-      setError("");
     } catch (failure) {
-      setPickupError(
-        failure instanceof Error
-          ? failure.message
-          : "Could not find this order.",
+      if (generation === pickupSearchGeneration.current) setPickupError(
+        failure instanceof Error ? failure.message : "Could not open the selected order.",
       );
     } finally {
-      setBusy(false);
+      if (generation === pickupSearchGeneration.current) {
+        pickupSearchOpening.current = false;
+        setBusy(false);
+      }
     }
   };
 
@@ -3410,6 +3421,7 @@ export default function StaffCounter() {
   };
 
   const findCustomerByPhone = async () => {
+    if (busy || phoneCustomerLookupInFlight.current || pickupSearchOpening.current) return;
     setError("");
 
     const normalizedPhone = normalizePhone(phone);
@@ -3418,6 +3430,8 @@ export default function StaffCounter() {
       return;
     }
 
+    phoneCustomerLookupInFlight.current = true;
+    setBusy(true);
     try {
       const rows = await services.counter.customers(counterContext());
       const row = rows.find(
@@ -3438,6 +3452,9 @@ export default function StaffCounter() {
       setError(
         failure instanceof Error ? failure.message : "Unable to find customer.",
       );
+    } finally {
+      phoneCustomerLookupInFlight.current = false;
+      setBusy(false);
     }
   };
 
@@ -5267,6 +5284,7 @@ export default function StaffCounter() {
                   ) : null}
                   {orderVerification ? (
                     <CounterOrderVerification
+                      key={`${pickupOrder.id}:${orderVerification}`}
                       context={counterContext()}
                       order={pickupOrder}
                       mode={orderVerification}
@@ -5520,29 +5538,14 @@ export default function StaffCounter() {
                       testID="counter-pickup-already-verified-notice"
                     >
                       <Text style={styles.alreadyVerifiedNoticeText}>
-                        This pickup code was already verified. Enter the order
-                        reference below to reopen the existing order. No new
+                        This pickup code was already verified. Search for the existing
+                        order below to reopen it. No new
                         verification or payment will be started.
                       </Text>
                     </View>
                   ) : null}
-                  <Text style={styles.label}>
-                    Find an existing order by reference
-                  </Text>
-                  <TextInput
-                    value={orderReference}
-                    onChangeText={setOrderReference}
-                    placeholder="Order reference"
-                    autoCapitalize="characters"
-                    style={styles.input}
-                  />
-                  <Pressable
-                    disabled={busy || !orderReference.trim()}
-                    style={styles.secondaryBtn}
-                    onPress={() => void findPickupOrder()}
-                  >
-                    <Text style={styles.secondaryBtnText}>Find Order</Text>
-                  </Pressable>
+                  <CounterOrderSearch key={`${orgId}:${storeId}:${staffId}`} context={counterContext()} disabled={busy || scannerActive}
+                    onSelect={(order) => void openSearchedPickupOrder(order)} />
                   {pickupError ? (
                     <Text style={styles.errorText}>{pickupError}</Text>
                   ) : null}
@@ -5590,7 +5593,7 @@ export default function StaffCounter() {
 
               <Pressable
                 testID="counter-find-phone"
-                disabled={normalizePhone(phone).length !== MAX_PHONE_DIGITS}
+                disabled={busy || normalizePhone(phone).length !== MAX_PHONE_DIGITS}
                 onPress={() => {
                   Keyboard.dismiss();
                   void findCustomerByPhone();
@@ -5606,6 +5609,14 @@ export default function StaffCounter() {
             </>
           ) : null}
 
+          {action === "redeem" && !customer ? (
+            <View style={{ gap: 8, marginTop: 12 }}>
+              <Text style={styles.cardTitle}>Existing orders</Text>
+              <Text style={styles.muted}>Locate a previous order without starting a new redemption.</Text>
+              <CounterOrderSearch key={`${orgId}:${storeId}:${staffId}`} context={counterContext()} phoneOnly disabled={busy}
+                onSelect={(order) => void openSearchedPickupOrder(order)} />
+            </View>
+          ) : null}
           {afterIdentify(RedemptionMethod.OTP)}
         </View>
       ) : null}

@@ -63,7 +63,8 @@ fun Route.counterRoutes(service: CounterService, commercePaymentService: Counter
                 val store = query["storeId"] ?: throw BadRequestException("Store id is required")
                 val staff = query["staffId"] ?: throw BadRequestException("Staff id is required")
                 call.respond(ApiResponse.success(service.orders(org, store, staff, query["status"], query["search"], query["pickupDate"],
-                    query["limit"]?.toIntOrNull(), query["offset"]?.toIntOrNull(), call.authenticatedPrincipal()), call.callId))
+                    query["limit"]?.toIntOrNull(), query["offset"]?.toIntOrNull(), call.authenticatedPrincipal(),
+                    expectedOrderId = query["expectedOrderId"]), call.callId))
             }
             get("/{orderId}/support-cases") {
                 val org = call.parameters["organizationId"] ?: throw BadRequestException("Organization id is required")
